@@ -1,0 +1,1024 @@
+// =================================================================
+// STATE GLOBAL APLIKASI
+// =================================================================
+let currentUser = null;
+let activePeriod = null;
+let allPeriods = [];
+let allClasses = [];
+let allUsersList = [];
+
+// State Absensi Harian
+let dailyDate = getTodayISO();
+let dailyClassId = null;
+let dailyStudents = [];
+let dailyAttendanceMap = {}; // student_id -> { status, note, recorded_by, updated_at }
+let dailyHoliday = null;
+
+// State Import Excel
+let parsedExcelStudents = [];
+
+// State Naik Kelas / Tamat
+let promoteCandidates = { 7: [], 8: [], 9: [] };
+
+// =================================================================
+// UTILITAS DASAR
+// =================================================================
+function getTodayISO() {
+    const now = new Date();
+    const offset = now.getTimezoneOffset() * 60000;
+    return new Date(now - offset).toISOString().split('T')[0];
+}
+
+function showToast(msg, type = 'success') {
+    const toast = document.getElementById('toast');
+    toast.textContent = msg;
+    toast.className = `fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium transition-all duration-300 ${
+        type === 'error' ? 'bg-rose-600' : type === 'warning' ? 'bg-amber-600' : 'bg-emerald-600'
+    }`;
+    toast.classList.remove('hidden');
+    setTimeout(() => toast.classList.add('hidden'), 3200);
+}
+
+function setLoading(isLoading) {
+    document.getElementById('loadingOverlay').classList.toggle('hidden', !isLoading);
+}
+
+function formatTimeID(isoString) {
+    if (!isoString) return '-';
+    const d = new Date(isoString);
+    return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
+}
+
+function getMonthDays(year, month) {
+    return new Date(year, month, 0).getDate();
+}
+
+function isSunday(year, month, day) {
+    return new Date(year, month - 1, day).getDay() === 0;
+}
+
+// =================================================================
+// INISIALISASI AWAL & LOGIN
+// =================================================================
+document.addEventListener('DOMContentLoaded', async () => {
+    await loadInitialMeta();
+    const saved = sessionStorage.getItem('absensi_user');
+    if (saved) {
+        currentUser = JSON.parse(saved);
+        enterApp();
+    }
+});
+
+async function loadInitialMeta() {
+    try {
+        setLoading(true);
+        const [periodsRes, classesRes, usersRes] = await Promise.all([
+            db.from('academic_periods').select('*').order('created_at', { ascending: false }),
+            db.from('classes').select('*').order('level', { ascending: true }),
+            db.from('users').select('id, full_name, role, class_id, is_active, classes(name)').eq('is_active', true).order('role', { ascending: true })
+        ]);
+
+        allPeriods = periodsRes.data || [];
+        activePeriod = allPeriods.find(p => p.is_active) || allPeriods[0] || null;
+        allClasses = classesRes.data || [];
+        allUsersList = usersRes.data || [];
+
+        // Isi dropdown login user
+        const selUser = document.getElementById('loginUserSelect');
+        if (selUser) {
+            selUser.innerHTML = '<option value="">-- Pilih Nama / Jabatan --</option>' +
+                allUsersList.map(u => {
+                    const cls = u.classes?.name ? ` (${u.classes.name})` : '';
+                    return `<option value="${u.id}">${u.full_name}${cls}</option>`;
+                }).join('');
+        }
+    } catch (err) {
+        showToast('Gagal terhubung ke Supabase. Cek config.js!', 'error');
+        console.error(err);
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function handleLogin(e) {
+    e.preventDefault();
+    const userId = document.getElementById('loginUserSelect').value;
+    const pin = document.getElementById('loginPinInput').value.trim();
+
+    if (!userId || !pin) {
+        showToast('Pilih akun dan masukkan PIN!', 'warning');
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const { data, error } = await db.rpc('verify_user_login', {
+            p_user_id: userId,
+            p_pin: pin
+        });
+
+        if (error) throw error;
+        if (!data || data.length === 0) {
+            showToast('PIN salah atau akun tidak aktif!', 'error');
+            return;
+        }
+
+        currentUser = data[0];
+        sessionStorage.setItem('absensi_user', JSON.stringify(currentUser));
+        document.getElementById('loginPinInput').value = '';
+        showToast(`Selamat datang, ${currentUser.full_name}!`);
+        enterApp();
+    } catch (err) {
+        showToast('Gagal login: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function handleLogout() {
+    sessionStorage.removeItem('absensi_user');
+    currentUser = null;
+    document.getElementById('appSection').classList.add('hidden');
+    document.getElementById('loginSection').classList.remove('hidden');
+}
+
+function enterApp() {
+    document.getElementById('loginSection').classList.add('hidden');
+    document.getElementById('appSection').classList.remove('hidden');
+
+    // Tampilkan info header
+    document.getElementById('headerUserName').textContent = currentUser.full_name;
+    document.getElementById('headerUserRole').textContent = `${currentUser.role.replace('_', ' ')}${currentUser.class_name ? ' • ' + currentUser.class_name : ''}`;
+    document.getElementById('headerActivePeriod').textContent = activePeriod
+        ? `${activePeriod.name} (${activePeriod.semester})`
+        : 'Belum ada periode';
+
+    // Atur hak akses menu Admin
+    const isAdmin = currentUser.role === 'ADMIN';
+    document.querySelectorAll('.admin-only').forEach(el => {
+        el.classList.toggle('hidden', !isAdmin);
+    });
+
+    // Atur kelas default
+    dailyClassId = currentUser.class_id || (allClasses[0]?.id ?? null);
+    populateClassSelects();
+
+    // Set tanggal hari ini & bulan ini
+    document.getElementById('dailyDateInput').value = dailyDate;
+    const now = new Date();
+    document.getElementById('recapMonthInput').value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    switchTab('absensi');
+}
+
+function populateClassSelects() {
+    const isAdmin = currentUser.role === 'ADMIN';
+    const classOptions = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+
+    ['dailyClassSelect', 'recapClassSelect', 'studentFilterClass', 'studentFormClass', 'userFormClass'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (id === 'studentFilterClass') {
+            el.innerHTML = `<option value="ALL">Semua Kelas</option>${classOptions}`;
+        } else if (id === 'userFormClass') {
+            el.innerHTML = `<option value="">-- Tidak terikat kelas (Admin) --</option>${classOptions}`;
+        } else {
+            el.innerHTML = classOptions;
+        }
+
+        if ((id === 'dailyClassSelect' || id === 'recapClassSelect') && !isAdmin && currentUser.class_id) {
+            el.value = currentUser.class_id;
+            el.disabled = true;
+        } else if (id === 'dailyClassSelect' && dailyClassId) {
+            el.value = dailyClassId;
+            el.disabled = !isAdmin;
+        } else {
+            el.disabled = false;
+        }
+    });
+}
+
+// =================================================================
+// NAVIGASI TAB
+// =================================================================
+function switchTab(tabName) {
+    ['absensi', 'rekap', 'siswa', 'pengaturan'].forEach(t => {
+        const view = document.getElementById(`view-${t}`);
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (view) view.classList.toggle('hidden', t !== tabName);
+        if (navBtn) {
+            navBtn.classList.toggle('text-emerald-700', t === tabName);
+            navBtn.classList.toggle('font-bold', t === tabName);
+            navBtn.classList.toggle('text-slate-500', t !== tabName);
+        }
+    });
+
+    if (tabName === 'absensi') loadDailyAttendance();
+    if (tabName === 'rekap') loadRecap();
+    if (tabName === 'siswa') loadStudentsTable();
+    if (tabName === 'pengaturan') loadAdminSettings();
+}
+
+// =================================================================
+// FITUR 1: ABSENSI HARIAN (DEFAULT HADIR)
+// =================================================================
+async function loadDailyAttendance() {
+    if (!activePeriod) {
+        showToast('Belum ada Tahun Ajaran aktif!', 'warning');
+        return;
+    }
+
+    dailyDate = document.getElementById('dailyDateInput').value || getTodayISO();
+    dailyClassId = document.getElementById('dailyClassSelect').value;
+    if (!dailyClassId) return;
+
+    try {
+        setLoading(true);
+        const [studentsRes, attRes, holRes] = await Promise.all([
+            db.from('students')
+                .select('*')
+                .eq('class_id', dailyClassId)
+                .eq('status', 'AKTIF')
+                .order('full_name', { ascending: true }),
+            db.from('attendance_records')
+                .select('*')
+                .eq('period_id', activePeriod.id)
+                .eq('class_id', dailyClassId)
+                .eq('date', dailyDate),
+            db.from('holidays')
+                .select('*')
+                .eq('period_id', activePeriod.id)
+                .eq('date', dailyDate)
+                .maybeSingle()
+        ]);
+
+        dailyStudents = studentsRes.data || [];
+        dailyHoliday = holRes.data || null;
+        dailyAttendanceMap = {};
+
+        const savedRecords = attRes.data || [];
+        let alreadySavedInfo = null;
+
+        savedRecords.forEach(r => {
+            dailyAttendanceMap[r.student_id] = {
+                status: r.status,
+                note: r.note || '',
+                recorded_by: r.recorded_by,
+                updated_at: r.updated_at
+            };
+            alreadySavedInfo = { by: r.recorded_by, at: r.updated_at };
+        });
+
+        // DEFAULT HADIR untuk siswa yang belum tersimpan
+        dailyStudents.forEach(s => {
+            if (!dailyAttendanceMap[s.id]) {
+                dailyAttendanceMap[s.id] = { status: 'H', note: '' };
+            }
+        });
+
+        // Status Banner Hari Libur / Sudah Diabsen
+        const holidayBanner = document.getElementById('holidayBanner');
+        const btnHoliday = document.getElementById('btnToggleHoliday');
+        const savedBadge = document.getElementById('alreadySavedBadge');
+        const studentListContainer = document.getElementById('dailyStudentList');
+        const btnSaveDaily = document.getElementById('btnSaveDaily');
+
+        if (dailyHoliday) {
+            holidayBanner.classList.remove('hidden');
+            document.getElementById('holidayDescText').textContent = dailyHoliday.description;
+            btnHoliday.textContent = 'Batalkan Hari Libur';
+            btnHoliday.className = 'text-xs px-3 py-2 rounded-lg bg-slate-700 text-white font-semibold';
+            studentListContainer.classList.add('opacity-40', 'pointer-events-none');
+            btnSaveDaily.classList.add('hidden');
+        } else {
+            holidayBanner.classList.add('hidden');
+            btnHoliday.textContent = 'Tandai Hari Libur / Tidak Ada KBM';
+            btnHoliday.className = 'text-xs px-3 py-2 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 font-semibold';
+            studentListContainer.classList.remove('opacity-40', 'pointer-events-none');
+            btnSaveDaily.classList.remove('hidden');
+        }
+
+        if (alreadySavedInfo) {
+            savedBadge.classList.remove('hidden');
+            savedBadge.innerHTML = `✅ <strong>Sudah Diabsen</strong> oleh ${alreadySavedInfo.by} (${formatTimeID(alreadySavedInfo.at)})`;
+        } else {
+            savedBadge.classList.add('hidden');
+        }
+
+        renderDailyStudentList();
+    } catch (err) {
+        showToast('Gagal memuat absensi: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function renderDailyStudentList() {
+    const container = document.getElementById('dailyStudentList');
+    if (dailyStudents.length === 0) {
+        container.innerHTML = `<div class="text-center py-8 text-slate-400 text-sm bg-white rounded-xl border">Belum ada siswa aktif di kelas ini.</div>`;
+        updateDailyCounters();
+        return;
+    }
+
+    container.innerHTML = dailyStudents.map((s, idx) => {
+        const rec = dailyAttendanceMap[s.id] || { status: 'H', note: '' };
+        const st = rec.status;
+        const btnClass = (val, activeColor) => st === val
+            ? `${activeColor} text-white font-bold shadow-sm scale-105`
+            : 'bg-slate-100 text-slate-600 hover:bg-slate-200';
+
+        return `
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
+            <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                    <div class="text-xs text-slate-400">${idx + 1}. ${s.nisn} • ${s.gender}</div>
+                    <div class="font-semibold text-slate-800 text-sm truncate">${s.full_name}</div>
+                </div>
+                <div class="flex gap-1 shrink-0">
+                    <button type="button" onclick="setStudentStatus('${s.id}', 'H')" class="w-9 h-9 rounded-lg text-xs transition ${btnClass('H', 'bg-emerald-600')}">H</button>
+                    <button type="button" onclick="setStudentStatus('${s.id}', 'S')" class="w-9 h-9 rounded-lg text-xs transition ${btnClass('S', 'bg-amber-500')}">S</button>
+                    <button type="button" onclick="setStudentStatus('${s.id}', 'I')" class="w-9 h-9 rounded-lg text-xs transition ${btnClass('I', 'bg-sky-600')}">I</button>
+                    <button type="button" onclick="setStudentStatus('${s.id}', 'A')" class="w-9 h-9 rounded-lg text-xs transition ${btnClass('A', 'bg-rose-600')}">A</button>
+                </div>
+            </div>
+            ${st !== 'H' ? `
+                <input type="text" value="${rec.note.replace(/"/g, '&quot;')}"
+                    oninput="setStudentNote('${s.id}', this.value)"
+                    placeholder="Catatan opsional (misal: Surat dokter / Acara keluarga)..."
+                    class="mt-2 w-full text-xs px-3 py-1.5 rounded-lg border border-slate-300 focus:outline-none focus:border-emerald-500 bg-slate-50">
+            ` : ''}
+        </div>`;
+    }).join('');
+
+    updateDailyCounters();
+}
+
+function setStudentStatus(studentId, status) {
+    if (!dailyAttendanceMap[studentId]) dailyAttendanceMap[studentId] = { status: 'H', note: '' };
+    dailyAttendanceMap[studentId].status = status;
+    if (status === 'H') dailyAttendanceMap[studentId].note = '';
+    renderDailyStudentList();
+}
+
+function setStudentNote(studentId, note) {
+    if (!dailyAttendanceMap[studentId]) dailyAttendanceMap[studentId] = { status: 'H', note: '' };
+    dailyAttendanceMap[studentId].note = note;
+}
+
+function updateDailyCounters() {
+    let H = 0, S = 0, I = 0, A = 0;
+    dailyStudents.forEach(s => {
+        const st = dailyAttendanceMap[s.id]?.status || 'H';
+        if (st === 'H') H++;
+        if (st === 'S') S++;
+        if (st === 'I') I++;
+        if (st === 'A') A++;
+    });
+    document.getElementById('cntH').textContent = H;
+    document.getElementById('cntS').textContent = S;
+    document.getElementById('cntI').textContent = I;
+    document.getElementById('cntA').textContent = A;
+}
+
+async function saveDailyAttendance() {
+    if (!activePeriod || !dailyClassId || dailyStudents.length === 0) return;
+
+    const payload = dailyStudents.map(s => ({
+        period_id: activePeriod.id,
+        class_id: dailyClassId,
+        student_id: s.id,
+        date: dailyDate,
+        status: dailyAttendanceMap[s.id]?.status || 'H',
+        note: (dailyAttendanceMap[s.id]?.note || '').trim() || null,
+        recorded_by: currentUser.full_name,
+        updated_at: new Date().toISOString()
+    }));
+
+    try {
+        setLoading(true);
+        const { error } = await db
+            .from('attendance_records')
+            .upsert(payload, { onConflict: 'period_id,student_id,date' });
+
+        if (error) throw error;
+        showToast('Absensi hari ini berhasil disimpan!');
+        await loadDailyAttendance();
+    } catch (err) {
+        showToast('Gagal menyimpan absensi: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function toggleHoliday() {
+    if (!activePeriod) return;
+    try {
+        setLoading(true);
+        if (dailyHoliday) {
+            const { error } = await db.from('holidays').delete().eq('id', dailyHoliday.id);
+            if (error) throw error;
+            showToast('Status hari libur dibatalkan.');
+        } else {
+            const desc = prompt('Masukkan keterangan hari libur / tidak ada KBM:', 'Hari Libur / Tidak Ada KBM');
+            if (desc === null) return;
+            const { error } = await db.from('holidays').upsert({
+                period_id: activePeriod.id,
+                date: dailyDate,
+                description: desc.trim() || 'Hari Libur / Tidak Ada KBM',
+                created_by: currentUser.full_name
+            }, { onConflict: 'period_id,date' });
+            if (error) throw error;
+            showToast('Tanggal ditandai sebagai Hari Libur.');
+        }
+        await loadDailyAttendance();
+    } catch (err) {
+        showToast('Gagal mengubah status libur: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// =================================================================
+// FITUR 2: REKAP BULANAN, SEMESTER & EXPORT EXCEL (.XLSX)
+// =================================================================
+let currentRecapMatrixData = null;
+
+async function loadRecap() {
+    const mode = document.getElementById('recapModeSelect').value; // 'monthly' | 'semester'
+    const classId = document.getElementById('recapClassSelect').value;
+    const monthWrap = document.getElementById('recapMonthWrap');
+    monthWrap.classList.toggle('hidden', mode === 'semester');
+
+    if (!activePeriod || !classId) return;
+
+    try {
+        setLoading(true);
+        const studentsRes = await db.from('students')
+            .select('*')
+            .eq('class_id', classId)
+            .eq('status', 'AKTIF')
+            .order('full_name', { ascending: true });
+        const students = studentsRes.data || [];
+
+        const container = document.getElementById('recapTableContainer');
+        if (students.length === 0) {
+            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Belum ada siswa di kelas ini.</div>`;
+            return;
+        }
+
+        if (mode === 'monthly') {
+            const monthVal = document.getElementById('recapMonthInput').value;
+            const [year, month] = monthVal.split('-').map(Number);
+            const daysInMonth = getMonthDays(year, month);
+            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+
+            const [attRes, holRes] = await Promise.all([
+                db.from('attendance_records').select('*')
+                    .eq('period_id', activePeriod.id)
+                    .eq('class_id', classId)
+                    .gte('date', startDate)
+                    .lte('date', endDate),
+                db.from('holidays').select('*')
+                    .eq('period_id', activePeriod.id)
+                    .gte('date', startDate)
+                    .lte('date', endDate)
+            ]);
+
+            const holidaySet = new Set((holRes.data || []).map(h => h.date));
+            const attMap = {};
+            (attRes.data || []).forEach(r => {
+                attMap[`${r.student_id}_${r.date}`] = r.status;
+            });
+
+            // Simpan untuk Export Excel
+            currentRecapMatrixData = { mode: 'monthly', year, month, daysInMonth, students, attMap, holidaySet };
+
+            let html = `<table class="min-w-full text-xs border-collapse">
+                <thead class="bg-emerald-700 text-white sticky top-0">
+                    <tr>
+                        <th class="border border-emerald-600 p-1.5 sticky left-0 bg-emerald-700 z-10">No</th>
+                        <th class="border border-emerald-600 p-1.5 text-left min-w-[90px]">NISN</th>
+                        <th class="border border-emerald-600 p-1.5 text-left min-w-[160px] sticky left-7 bg-emerald-700 z-10">Nama Siswa</th>
+                        <th class="border border-emerald-600 p-1.5">L/P</th>`;
+            for (let d = 1; d <= daysInMonth; d++) {
+                html += `<th class="border border-emerald-600 p-1 w-6 text-center">${d}</th>`;
+            }
+            html += `<th class="border border-emerald-600 p-1 bg-emerald-800">H</th>
+                     <th class="border border-emerald-600 p-1 bg-amber-600">S</th>
+                     <th class="border border-emerald-600 p-1 bg-sky-700">I</th>
+                     <th class="border border-emerald-600 p-1 bg-rose-700">A</th>
+                     <th class="border border-emerald-600 p-1 bg-slate-800">%</th></tr></thead><tbody>`;
+
+            students.forEach((s, idx) => {
+                let H = 0, S = 0, I = 0, A = 0;
+                html += `<tr class="hover:bg-slate-50">
+                    <td class="border p-1 text-center sticky left-0 bg-white">${idx + 1}</td>
+                    <td class="border p-1 font-mono text-[11px]">${s.nisn}</td>
+                    <td class="border p-1 font-medium whitespace-nowrap sticky left-7 bg-white">${s.full_name}</td>
+                    <td class="border p-1 text-center">${s.gender}</td>`;
+
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const isHol = holidaySet.has(iso) || isSunday(year, month, d);
+                    const st = attMap[`${s.id}_${iso}`];
+
+                    if (isHol) {
+                        html += `<td class="border p-1 text-center bg-slate-200 text-slate-400">L</td>`;
+                    } else if (st === 'H') {
+                        H++; html += `<td class="border p-1 text-center bg-emerald-100 text-emerald-800 font-bold">H</td>`;
+                    } else if (st === 'S') {
+                        S++; html += `<td class="border p-1 text-center bg-amber-100 text-amber-800 font-bold">S</td>`;
+                    } else if (st === 'I') {
+                        I++; html += `<td class="border p-1 text-center bg-sky-100 text-sky-800 font-bold">I</td>`;
+                    } else if (st === 'A') {
+                        A++; html += `<td class="border p-1 text-center bg-rose-100 text-rose-800 font-bold">A</td>`;
+                    } else {
+                        html += `<td class="border p-1 text-center text-slate-300">-</td>`;
+                    }
+                }
+                const total = H + S + I + A;
+                const pct = total > 0 ? Math.round((H / total) * 100) : 100;
+                html += `<td class="border p-1 text-center font-bold text-emerald-700">${H}</td>
+                         <td class="border p-1 text-center font-bold text-amber-700">${S}</td>
+                         <td class="border p-1 text-center font-bold text-sky-700">${I}</td>
+                         <td class="border p-1 text-center font-bold text-rose-700">${A}</td>
+                         <td class="border p-1 text-center font-bold">${pct}%</td></tr>`;
+            });
+            html += `</tbody></table>`;
+            container.innerHTML = html;
+
+        } else {
+            // REKAP 1 SEMESTER PENUH
+            const attRes = await db.from('attendance_records')
+                .select('student_id, status')
+                .eq('period_id', activePeriod.id)
+                .eq('class_id', classId);
+            const counts = {};
+            students.forEach(s => counts[s.id] = { H: 0, S: 0, I: 0, A: 0 });
+            (attRes.data || []).forEach(r => {
+                if (counts[r.student_id]) counts[r.student_id][r.status]++;
+            });
+
+            currentRecapMatrixData = { mode: 'semester', students, counts };
+
+            let html = `<table class="min-w-full text-xs border-collapse">
+                <thead class="bg-emerald-700 text-white">
+                    <tr>
+                        <th class="border p-2">No</th>
+                        <th class="border p-2 text-left">NISN</th>
+                        <th class="border p-2 text-left">Nama Siswa</th>
+                        <th class="border p-2">L/P</th>
+                        <th class="border p-2 bg-emerald-800">Hadir (H)</th>
+                        <th class="border p-2 bg-amber-600">Sakit (S)</th>
+                        <th class="border p-2 bg-sky-700">Izin (I)</th>
+                        <th class="border p-2 bg-rose-700">Alpa (A)</th>
+                        <th class="border p-2 bg-slate-800">Persentase</th>
+                    </tr>
+                </thead><tbody>`;
+            students.forEach((s, idx) => {
+                const c = counts[s.id];
+                const tot = c.H + c.S + c.I + c.A;
+                const pct = tot > 0 ? Math.round((c.H / tot) * 100) : 100;
+                html += `<tr class="hover:bg-slate-50">
+                    <td class="border p-2 text-center">${idx + 1}</td>
+                    <td class="border p-2 font-mono">${s.nisn}</td>
+                    <td class="border p-2 font-medium">${s.full_name}</td>
+                    <td class="border p-2 text-center">${s.gender}</td>
+                    <td class="border p-2 text-center font-bold text-emerald-700">${c.H}</td>
+                    <td class="border p-2 text-center font-bold text-amber-700">${c.S}</td>
+                    <td class="border p-2 text-center font-bold text-sky-700">${c.I}</td>
+                    <td class="border p-2 text-center font-bold text-rose-700">${c.A}</td>
+                    <td class="border p-2 text-center font-bold">${pct}%</td>
+                </tr>`;
+            });
+            html += `</tbody></table>`;
+            container.innerHTML = html;
+        }
+    } catch (err) {
+        showToast('Gagal memuat rekap: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function exportRecapToExcel() {
+    if (!currentRecapMatrixData) {
+        showToast('Muat rekap terlebih dahulu!', 'warning');
+        return;
+    }
+    const clsName = document.getElementById('recapClassSelect').selectedOptions[0]?.text || 'Kelas';
+    const d = currentRecapMatrixData;
+    const rows = [];
+
+    if (d.mode === 'monthly') {
+        const header = ['No', 'NISN', 'Nama Siswa', 'L/P'];
+        for (let i = 1; i <= d.daysInMonth; i++) header.push(String(i));
+        header.push('H', 'S', 'I', 'A', 'Persentase (%)');
+        rows.push([`REKAP ABSENSI ${SCHOOL_NAME} - ${clsName} (${d.month}/${d.year})`]);
+        rows.push(header);
+
+        d.students.forEach((s, idx) => {
+            let H = 0, S = 0, I = 0, A = 0;
+            const row = [idx + 1, s.nisn, s.full_name, s.gender];
+            for (let i = 1; i <= d.daysInMonth; i++) {
+                const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
+                if (d.holidaySet.has(iso) || isSunday(d.year, d.month, i)) {
+                    row.push('L');
+                } else {
+                    const st = d.attMap[`${s.id}_${iso}`] || '';
+                    if (st === 'H') H++;
+                    if (st === 'S') S++;
+                    if (st === 'I') I++;
+                    if (st === 'A') A++;
+                    row.push(st);
+                }
+            }
+            const tot = H + S + I + A;
+            row.push(H, S, I, A, tot > 0 ? Math.round((H / tot) * 100) : 100);
+            rows.push(row);
+        });
+    } else {
+        rows.push([`REKAP ABSENSI SEMESTER ${activePeriod?.semester || ''} ${activePeriod?.name || ''} - ${SCHOOL_NAME} - ${clsName}`]);
+        rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'H', 'S', 'I', 'A', 'Persentase (%)']);
+        d.students.forEach((s, idx) => {
+            const c = d.counts[s.id];
+            const tot = c.H + c.S + c.I + c.A;
+            rows.push([idx + 1, s.nisn, s.full_name, s.gender, c.H, c.S, c.I, c.A, tot > 0 ? Math.round((c.H / tot) * 100) : 100]);
+        });
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Rekap Absensi');
+    XLSX.writeFile(wb, `Rekap_Absensi_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`);
+    showToast('File Excel berhasil diunduh!');
+}
+
+// =================================================================
+// FITUR 3: MANAJEMEN SISWA & IMPORT EXCEL MASAL (3 LANGKAH)
+// =================================================================
+async function loadStudentsTable() {
+    const classFilter = document.getElementById('studentFilterClass').value;
+    const statusFilter = document.getElementById('studentFilterStatus').value;
+
+    try {
+        setLoading(true);
+        let q = db.from('students').select('*, classes(name)').order('full_name', { ascending: true });
+        if (classFilter !== 'ALL') q = q.eq('class_id', classFilter);
+        if (statusFilter !== 'ALL') q = q.eq('status', statusFilter);
+
+        const { data, error } = await q;
+        if (error) throw error;
+
+        const tbody = document.getElementById('studentsTableBody');
+        if (!data || data.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-slate-400">Tidak ada data siswa.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = data.map((s, idx) => `
+            <tr class="border-b hover:bg-slate-50">
+                <td class="p-2 text-center">${idx + 1}</td>
+                <td class="p-2 font-mono text-xs">${s.nisn}</td>
+                <td class="p-2 font-medium">${s.full_name}</td>
+                <td class="p-2 text-center">${s.gender}</td>
+                <td class="p-2 text-center">${s.classes?.name || '-'}</td>
+                <td class="p-2 text-center">
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        s.status === 'AKTIF' ? 'bg-emerald-100 text-emerald-700' :
+                        s.status === 'TAMAT' ? 'bg-indigo-100 text-indigo-700' : 'bg-rose-100 text-rose-700'
+                    }">${s.status}${s.graduated_year ? ` (${s.graduated_year})` : ''}</span>
+                </td>
+                <td class="p-2 text-center whitespace-nowrap">
+                    <button onclick='openStudentModal(${JSON.stringify(s)})' class="text-sky-600 hover:underline text-xs font-semibold mr-2">Edit</button>
+                </td>
+            </tr>
+        `).join('');
+    } catch (err) {
+        showToast('Gagal memuat siswa: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function openStudentModal(student = null) {
+    document.getElementById('studentModal').classList.remove('hidden');
+    document.getElementById('studentFormId').value = student?.id || '';
+    document.getElementById('studentFormNisn').value = student?.nisn || '';
+    document.getElementById('studentFormName').value = student?.full_name || '';
+    document.getElementById('studentFormGender').value = student?.gender || 'L';
+    document.getElementById('studentFormClass').value = student?.class_id || (allClasses[0]?.id ?? '');
+    document.getElementById('studentFormStatus').value = student?.status || 'AKTIF';
+}
+
+function closeStudentModal() {
+    document.getElementById('studentModal').classList.add('hidden');
+}
+
+async function saveStudentForm(e) {
+    e.preventDefault();
+    const id = document.getElementById('studentFormId').value;
+    const payload = {
+        nisn: document.getElementById('studentFormNisn').value.trim(),
+        full_name: document.getElementById('studentFormName').value.trim(),
+        gender: document.getElementById('studentFormGender').value,
+        class_id: document.getElementById('studentFormClass').value || null,
+        status: document.getElementById('studentFormStatus').value
+    };
+
+    try {
+        setLoading(true);
+        const { error } = id
+            ? await db.from('students').update(payload).eq('id', id)
+            : await db.from('students').insert(payload);
+        if (error) throw error;
+        showToast('Data siswa berhasil disimpan!');
+        closeStudentModal();
+        loadStudentsTable();
+    } catch (err) {
+        showToast('Gagal menyimpan siswa: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// LANGKAH 1: Download Template Excel (.xlsx)
+function downloadExcelTemplate() {
+    const wsData = [
+        ['NISN', 'NAMA_LENGKAP', 'L_P', 'KELAS', 'STATUS'],
+        ['0131234501', 'Contoh Budi Santoso', 'L', 'Kelas 7', 'AKTIF'],
+        ['0131234502', 'Contoh Siti Aminah', 'P', 'Kelas 7', 'AKTIF']
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(wsData);
+    ws['!cols'] = [{ wch: 16 }, { wch: 28 }, { wch: 6 }, { wch: 12 }, { wch: 10 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Template_Siswa');
+    XLSX.writeFile(wb, 'Template_Import_Siswa_MTSS_AL_MUTTAQIIN.xlsx');
+    showToast('Template Excel berhasil diunduh!');
+}
+
+// LANGKAH 3: Upload & Preview Excel
+function handleExcelUpload(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        const data = new Uint8Array(e.target.result);
+        const workbook = XLSX.read(data, { type: 'array' });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+        const classNameMap = {};
+        allClasses.forEach(c => classNameMap[c.name.toLowerCase().trim()] = c.id);
+        const seenNisn = new Set();
+
+        parsedExcelStudents = rows.map((r, i) => {
+            const nisn = String(r.NISN || '').trim();
+            const full_name = String(r.NAMA_LENGKAP || '').trim();
+            const gender = String(r.L_P || '').trim().toUpperCase();
+            const className = String(r.KELAS || '').trim();
+            const status = String(r.STATUS || 'AKTIF').trim().toUpperCase();
+            const class_id = classNameMap[className.toLowerCase()];
+
+            const errors = [];
+            if (!nisn) errors.push('NISN kosong');
+            if (seenNisn.has(nisn)) errors.push('NISN duplikat di file');
+            if (nisn) seenNisn.add(nisn);
+            if (!full_name) errors.push('Nama kosong');
+            if (!['L', 'P'].includes(gender)) errors.push('L/P harus L atau P');
+            if (!class_id) errors.push(`Kelas "${className}" tidak valid`);
+
+            return { rowNum: i + 2, nisn, full_name, gender, className, class_id, status: status || 'AKTIF', errors };
+        });
+
+        renderExcelPreview();
+    };
+    reader.readAsArrayBuffer(file);
+}
+
+function renderExcelPreview() {
+    const box = document.getElementById('excelPreviewBox');
+    const tbody = document.getElementById('excelPreviewBody');
+    const btnSave = document.getElementById('btnSaveExcelBulk');
+
+    box.classList.remove('hidden');
+    const invalidCount = parsedExcelStudents.filter(x => x.errors.length > 0).length;
+
+    tbody.innerHTML = parsedExcelStudents.map(r => `
+        <tr class="border-b ${r.errors.length ? 'bg-rose-50' : 'bg-white'}">
+            <td class="p-1.5 text-center">${r.rowNum}</td>
+            <td class="p-1.5 font-mono">${r.nisn}</td>
+            <td class="p-1.5">${r.full_name}</td>
+            <td class="p-1.5 text-center">${r.gender}</td>
+            <td class="p-1.5 text-center">${r.className}</td>
+            <td class="p-1.5 text-xs ${r.errors.length ? 'text-rose-600 font-bold' : 'text-emerald-600'}">
+                ${r.errors.length ? r.errors.join(', ') : 'OK'}
+            </td>
+        </tr>
+    `).join('');
+
+    btnSave.disabled = parsedExcelStudents.length === 0 || invalidCount > 0;
+    document.getElementById('excelPreviewSummary').textContent =
+        `Terbaca: ${parsedExcelStudents.length} baris | Valid: ${parsedExcelStudents.length - invalidCount} | Bermasalah: ${invalidCount}`;
+}
+
+async function saveExcelStudentsBulk() {
+    const payload = parsedExcelStudents.map(r => ({
+        nisn: r.nisn,
+        full_name: r.full_name,
+        gender: r.gender,
+        class_id: r.class_id,
+        status: r.status
+    }));
+
+    try {
+        setLoading(true);
+        const { error } = await db.from('students').upsert(payload, { onConflict: 'nisn' });
+        if (error) throw error;
+        showToast(`${payload.length} siswa berhasil diimport ke database!`);
+        document.getElementById('excelPreviewBox').classList.add('hidden');
+        document.getElementById('excelFileInput').value = '';
+        parsedExcelStudents = [];
+        loadStudentsTable();
+    } catch (err) {
+        showToast('Gagal import Excel: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// =================================================================
+// FITUR 4: ADMIN — TAHUN AJARAN, AKUN & WIZARD NAIK KELAS/TAMAT
+// =================================================================
+async function loadAdminSettings() {
+    await loadInitialMeta();
+
+    // Render daftar Tahun Ajaran
+    document.getElementById('periodsList').innerHTML = allPeriods.map(p => `
+        <div class="flex items-center justify-between p-2.5 rounded-lg border ${p.is_active ? 'bg-emerald-50 border-emerald-300' : 'bg-white'}">
+            <div>
+                <div class="font-semibold text-sm">${p.name} - Semester ${p.semester}</div>
+                <div class="text-xs text-slate-500">${p.is_active ? '🟢 Sedang Aktif' : 'Arsip'}</div>
+            </div>
+            ${!p.is_active ? `<button onclick="activatePeriod('${p.id}')" class="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Aktifkan</button>` : ''}
+        </div>
+    `).join('');
+
+    // Render daftar Akun Petugas
+    document.getElementById('usersListBody').innerHTML = allUsersList.map(u => `
+        <tr class="border-b">
+            <td class="p-2 font-medium">${u.full_name}</td>
+            <td class="p-2 text-center">${u.role}</td>
+            <td class="p-2 text-center">${u.classes?.name || 'Semua'}</td>
+        </tr>
+    `).join('');
+}
+
+async function addNewPeriod(e) {
+    e.preventDefault();
+    const name = document.getElementById('newPeriodName').value.trim();
+    const semester = document.getElementById('newPeriodSemester').value;
+    if (!name) return;
+
+    try {
+        setLoading(true);
+        const { error } = await db.from('academic_periods').insert({ name, semester, is_active: false });
+        if (error) throw error;
+        document.getElementById('newPeriodName').value = '';
+        showToast('Tahun ajaran baru berhasil ditambahkan!');
+        loadAdminSettings();
+    } catch (err) {
+        showToast('Gagal menambah periode: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function activatePeriod(periodId) {
+    try {
+        setLoading(true);
+        await db.from('academic_periods').update({ is_active: false }).neq('id', periodId);
+        const { error } = await db.from('academic_periods').update({ is_active: true }).eq('id', periodId);
+        if (error) throw error;
+        showToast('Tahun ajaran aktif berhasil diganti!');
+        await loadAdminSettings();
+        document.getElementById('headerActivePeriod').textContent = `${activePeriod.name} (${activePeriod.semester})`;
+    } catch (err) {
+        showToast('Gagal mengganti periode: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function addOrUpdateUser(e) {
+    e.preventDefault();
+    const full_name = document.getElementById('userFormName').value.trim();
+    const role = document.getElementById('userFormRole').value;
+    const class_id = document.getElementById('userFormClass').value || null;
+    const pin = document.getElementById('userFormPin').value.trim();
+
+    if (!full_name || pin.length < 4) {
+        showToast('Nama wajib diisi & PIN minimal 4 digit!', 'warning');
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const { error } = await db.rpc('upsert_user_account', {
+            p_id: null,
+            p_full_name: full_name,
+            p_role: role,
+            p_class_id: role === 'ADMIN' ? null : class_id,
+            p_pin: pin
+        });
+        if (error) throw error;
+        document.getElementById('userFormName').value = '';
+        document.getElementById('userFormPin').value = '';
+        showToast('Akun petugas berhasil ditambahkan!');
+        loadAdminSettings();
+    } catch (err) {
+        showToast('Gagal menyimpan akun: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// END-OF-YEAR WIZARD (Naik Kelas & Tamat)
+async function openPromotionWizard() {
+    try {
+        setLoading(true);
+        const { data, error } = await db.from('students')
+            .select('*, classes(name, level)')
+            .eq('status', 'AKTIF')
+            .order('full_name', { ascending: true });
+        if (error) throw error;
+
+        promoteCandidates = { 7: [], 8: [], 9: [] };
+        (data || []).forEach(s => {
+            const lvl = s.classes?.level;
+            if (lvl === 7 || lvl === 8 || lvl === 9) promoteCandidates[lvl].push(s);
+        });
+
+        const renderList = (lvl, label) => promoteCandidates[lvl].map(s => `
+            <label class="flex items-center gap-2 p-1.5 border-b text-xs cursor-pointer">
+                <input type="checkbox" checked value="${s.id}" data-lvl="${lvl}" class="promote-check w-4 h-4 accent-emerald-600">
+                <span class="font-medium">${s.full_name}</span>
+                <span class="text-slate-400">(${s.nisn})</span>
+                <span class="ml-auto text-[10px] text-emerald-700 font-semibold">${label}</span>
+            </label>
+        `).join('') || `<div class="text-xs text-slate-400 p-2">Tidak ada siswa aktif.</div>`;
+
+        document.getElementById('promoList9').innerHTML = renderList(9, '→ TAMAT (Alumni)');
+        document.getElementById('promoList8').innerHTML = renderList(8, '→ Naik Kelas 9');
+        document.getElementById('promoList7').innerHTML = renderList(7, '→ Naik Kelas 8');
+        document.getElementById('promotionModal').classList.remove('hidden');
+    } catch (err) {
+        showToast('Gagal memuat data kenaikan kelas: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function closePromotionModal() {
+    document.getElementById('promotionModal').classList.add('hidden');
+}
+
+async function executePromotion() {
+    if (!confirm('YAKIN ingin memproses kenaikan kelas & kelulusan? Pastikan tahun ajaran sekarang sudah benar.')) return;
+
+    const gradYear = activePeriod?.name || '2026/2027';
+    const class8Id = allClasses.find(c => c.level === 8)?.id;
+    const class9Id = allClasses.find(c => c.level === 9)?.id;
+
+    const checks = Array.from(document.querySelectorAll('.promote-check:checked'));
+    const ids9 = checks.filter(c => c.dataset.lvl === '9').map(c => c.value);
+    const ids8 = checks.filter(c => c.dataset.lvl === '8').map(c => c.value);
+    const ids7 = checks.filter(c => c.dataset.lvl === '7').map(c => c.value);
+
+    try {
+        setLoading(true);
+        // 1. Kelas 9 -> TAMAT
+        if (ids9.length > 0) {
+            await db.from('students').update({ status: 'TAMAT', graduated_year: gradYear }).in('id', ids9);
+        }
+        // 2. Kelas 8 -> Kelas 9
+        if (ids8.length > 0 && class9Id) {
+            await db.from('students').update({ class_id: class9Id }).in('id', ids8);
+        }
+        // 3. Kelas 7 -> Kelas 8
+        if (ids7.length > 0 && class8Id) {
+            await db.from('students').update({ class_id: class8Id }).in('id', ids7);
+        }
+
+        showToast(`Berhasil! Tamat: ${ids9.length}, Naik Kls 9: ${ids8.length}, Naik Kls 8: ${ids7.length}.`);
+        closePromotionModal();
+        loadStudentsTable();
+    } catch (err) {
+        showToast('Gagal memproses kenaikan kelas: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
