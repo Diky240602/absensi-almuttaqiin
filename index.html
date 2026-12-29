@@ -8,6 +8,7 @@
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#047857">
     <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="SIRAH">
     <!-- Tailwind CSS via CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -321,3 +322,73 @@
                 <!-- Tahun Ajaran -->
                 <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
                     <h2 class="font-bold text-sm text-slate-800">Tahun Ajaran & Semester</h2>
+                    <div id="academicYearsList" class="space-y-2"></div>
+                </div>
+
+                <!-- Kelola Kegiatan Rutinitas (SIRAH) -->
+                <div class="bg-white rounded-2xl border border-emerald-200 p-4 shadow-sm space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="font-bold text-sm text-emerald-900">🕌 Kelola Kegiatan Rutinitas (SIRAH)</h2>
+                        <button type="button" onclick="openRoutineModal()"
+                            class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold">
+                            + Kegiatan
+                        </button>
+                    </div>
+                    <div id="adminRoutineList" class="space-y-2"></div>
+                </div>
+
+                <!-- Kelola Akun Petugas -->
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="font-bold text-sm text-slate-800">Kelola Akun Petugas</h2>
+                        <button type="button" onclick="openUserModal()"
+                            class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold">
+                            + Akun
+                        </button>
+                    </div>
+                    <div id="adminUsersList" class="space-y-2"></div>
+                </div>
+            </div>
+
+        </main>
+
+        <!-- NAVIGASI BAWAH -->
+        <nav class="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
+            <div class="max-w-5xl mx-auto flex justify-around items-center h-16 px-1">
+                <button type="button" onclick="switchTab('absensi')" id="nav-absensi"
+                    class="flex-1 flex flex-col items-center justify-center py-1 text-emerald-700 font-bold text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">📋</span>
+                    <span>Absensi</span>
+                </button>
+                <button type="button" onclick="switchTab('kegiatan')" id="nav-kegiatan"
+                    class="flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">🕌</span>
+                    <span>Kegiatan</span>
+                </button>
+                <button type="button" onclick="switchTab('rekap')" id="nav-rekap"
+                    class="flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">📊</span>
+                    <span>Rekap</span>
+                </button>
+                <button type="button" onclick="switchTab('siswa')" id="nav-siswa"
+                    class="hidden admin-only flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">👥</span>
+                    <span>Siswa</span>
+                </button>
+                <button type="button" onclick="switchTab('pengaturan')" id="nav-pengaturan"
+                    class="hidden admin-only flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">⚙️</span>
+                    <span>Admin</span>
+                </button>
+            </div>
+        </nav>
+
+    </section>
+
+    <!-- =================================================================
+    3. URUTAN SCRIPT (WAJIB: SUPABASE -> CONFIG -> APP)
+    ================================================================= -->
+    <script src="config.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
