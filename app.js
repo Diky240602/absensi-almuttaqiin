@@ -1313,3 +1313,268 @@ async function saveRoutineReport() {
         setLoading(false);
     }
 }
+// =================================================================
+// FITUR TAMBAHAN: REKAP KEGIATAN RUTINITAS (PER SISWA + EXPORT EXCEL)
+// =================================================================
+let currentRecapType = 'absensi'; // 'absensi' | 'kegiatan'
+
+async function switchRecapType(type) {
+    currentRecapType = type;
+    const btnAbs = document.getElementById('btnRecapTypeAbsensi');
+    const btnKeg = document.getElementById('btnRecapTypeKegiatan');
+    const actWrap = document.getElementById('recapActivityWrap');
+
+    if (type === 'absensi') {
+        btnAbs.className = 'py-2 rounded-lg text-xs font-bold bg-white text-emerald-700 shadow-sm transition';
+        btnKeg.className = 'py-2 rounded-lg text-xs font-semibold text-slate-500 transition';
+        actWrap.classList.add('hidden');
+    } else {
+        btnKeg.className = 'py-2 rounded-lg text-xs font-bold bg-white text-emerald-700 shadow-sm transition';
+        btnAbs.className = 'py-2 rounded-lg text-xs font-semibold text-slate-500 transition';
+        actWrap.classList.remove('hidden');
+        await populateRecapActivities();
+    }
+    loadRecap();
+}
+
+async function populateRecapActivities() {
+    const sel = document.getElementById('recapActivitySelect');
+    if (!sel) return;
+    const { data } = await db
+        .from('routine_activities')
+        .select('*')
+        .eq('is_active', true)
+        .order('urutan', { ascending: true });
+
+    const prev = sel.value;
+    sel.innerHTML = (data || []).map(a =>
+        `<option value="${a.id}">${a.nama_kegiatan}</option>`
+    ).join('') || `<option value="">Belum ada kegiatan</option>`;
+    if (prev && data?.some(a => a.id === prev)) sel.value = prev;
+}
+
+// Override loadRecap agar mendukung Absensi & Kegiatan sekaligus
+const _origLoadRecap = loadRecap;
+loadRecap = async function () {
+    if (currentRecapType === 'absensi') {
+        return _origLoadRecap();
+    }
+
+    const mode = document.getElementById('recapModeSelect').value;
+    const classId = document.getElementById('recapClassSelect').value;
+    const actSel = document.getElementById('recapActivitySelect');
+    const activityId = actSel?.value;
+    const activityName = actSel?.selectedOptions[0]?.text || 'Kegiatan';
+    const monthWrap = document.getElementById('recapMonthWrap');
+    monthWrap.classList.toggle('hidden', mode === 'semester');
+
+    if (!activePeriod || !classId || !activityId) {
+        document.getElementById('recapTableContainer').innerHTML =
+            `<div class="p-6 text-center text-slate-400 text-sm">Pilih kelas dan kegiatan terlebih dahulu.</div>`;
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const studentsRes = await db.from('students')
+            .select('*')
+            .eq('class_id', classId)
+            .eq('status', 'AKTIF')
+            .order('full_name', { ascending: true });
+        const students = studentsRes.data || [];
+
+        const container = document.getElementById('recapTableContainer');
+        if (students.length === 0) {
+            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Belum ada siswa di kelas ini.</div>`;
+            return;
+        }
+
+        if (mode === 'monthly') {
+            const monthVal = document.getElementById('recapMonthInput').value;
+            const [year, month] = monthVal.split('-').map(Number);
+            const daysInMonth = getMonthDays(year, month);
+            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+
+            const [logRes, holRes] = await Promise.all([
+                db.from('student_routine_logs').select('*')
+                    .eq('period_id', activePeriod.id)
+                    .eq('class_id', classId)
+                    .eq('activity_id', activityId)
+                    .gte('date', startDate)
+                    .lte('date', endDate),
+                db.from('holidays').select('*')
+                    .eq('period_id', activePeriod.id)
+                    .gte('date', startDate)
+                    .lte('date', endDate)
+            ]);
+
+            const holidaySet = new Set((holRes.data || []).map(h => h.date));
+            const logMap = {};
+            (logRes.data || []).forEach(r => {
+                logMap[`${r.student_id}_${r.date}`] = r.status;
+            });
+
+            currentRecapMatrixData = {
+                type: 'kegiatan', activityName, mode: 'monthly',
+                year, month, daysInMonth, students, attMap: logMap, holidaySet
+            };
+
+            let html = `<table class="min-w-full text-xs border-collapse">
+                <thead class="bg-emerald-700 text-white sticky top-0">
+                    <tr>
+                        <th class="border border-emerald-600 p-1.5 sticky left-0 bg-emerald-700 z-10">No</th>
+                        <th class="border border-emerald-600 p-1.5 text-left min-w-[90px]">NISN</th>
+                        <th class="border border-emerald-600 p-1.5 text-left min-w-[160px] sticky left-7 bg-emerald-700 z-10">Nama Siswa</th>
+                        <th class="border border-emerald-600 p-1.5">L/P</th>`;
+            for (let d = 1; d <= daysInMonth; d++) {
+                html += `<th class="border border-emerald-600 p-1 w-6 text-center">${d}</th>`;
+            }
+            html += `<th class="border border-emerald-600 p-1 bg-emerald-800">H</th>
+                     <th class="border border-emerald-600 p-1 bg-rose-700">T</th>
+                     <th class="border border-emerald-600 p-1 bg-amber-600">I</th>
+                     <th class="border border-emerald-600 p-1 bg-slate-800">%</th></tr></thead><tbody>`;
+
+            students.forEach((s, idx) => {
+                let H = 0, T = 0, I = 0;
+                html += `<tr class="hover:bg-slate-50">
+                    <td class="border p-1 text-center sticky left-0 bg-white">${idx + 1}</td>
+                    <td class="border p-1 font-mono text-[11px]">${s.nisn}</td>
+                    <td class="border p-1 font-medium whitespace-nowrap sticky left-7 bg-white">${s.full_name}</td>
+                    <td class="border p-1 text-center">${s.gender}</td>`;
+
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const isHol = holidaySet.has(iso) || isSunday(year, month, d);
+                    const st = logMap[`${s.id}_${iso}`];
+
+                    if (isHol) {
+                        html += `<td class="border p-1 text-center bg-slate-200 text-slate-400">L</td>`;
+                    } else if (st === 'H') {
+                        H++; html += `<td class="border p-1 text-center bg-emerald-100 text-emerald-800 font-bold">H</td>`;
+                    } else if (st === 'T') {
+                        T++; html += `<td class="border p-1 text-center bg-rose-100 text-rose-800 font-bold">T</td>`;
+                    } else if (st === 'I') {
+                        I++; html += `<td class="border p-1 text-center bg-amber-100 text-amber-800 font-bold">I</td>`;
+                    } else {
+                        html += `<td class="border p-1 text-center text-slate-300">-</td>`;
+                    }
+                }
+                const total = H + T + I;
+                const pct = total > 0 ? Math.round((H / total) * 100) : 100;
+                html += `<td class="border p-1 text-center font-bold text-emerald-700">${H}</td>
+                         <td class="border p-1 text-center font-bold text-rose-700">${T}</td>
+                         <td class="border p-1 text-center font-bold text-amber-700">${I}</td>
+                         <td class="border p-1 text-center font-bold">${pct}%</td></tr>`;
+            });
+            html += `</tbody></table>`;
+            container.innerHTML = html;
+
+        } else {
+            // REKAP KEGIATAN 1 SEMESTER PENUH
+            const logRes = await db.from('student_routine_logs')
+                .select('student_id, status')
+                .eq('period_id', activePeriod.id)
+                .eq('class_id', classId)
+                .eq('activity_id', activityId);
+
+            const counts = {};
+            students.forEach(s => counts[s.id] = { H: 0, T: 0, I: 0 });
+            (logRes.data || []).forEach(r => {
+                if (counts[r.student_id]) counts[r.student_id][r.status]++;
+            });
+
+            currentRecapMatrixData = { type: 'kegiatan', activityName, mode: 'semester', students, counts };
+
+            let html = `<table class="min-w-full text-xs border-collapse">
+                <thead class="bg-emerald-700 text-white">
+                    <tr>
+                        <th class="border p-2">No</th>
+                        <th class="border p-2 text-left">NISN</th>
+                        <th class="border p-2 text-left">Nama Siswa</th>
+                        <th class="border p-2">L/P</th>
+                        <th class="border p-2 bg-emerald-800">Ikut (H)</th>
+                        <th class="border p-2 bg-rose-700">Tidak (T)</th>
+                        <th class="border p-2 bg-amber-600">Izin/Sakit (I)</th>
+                        <th class="border p-2 bg-slate-800">Persentase</th>
+                    </tr>
+                </thead><tbody>`;
+            students.forEach((s, idx) => {
+                const c = counts[s.id];
+                const tot = c.H + c.T + c.I;
+                const pct = tot > 0 ? Math.round((c.H / tot) * 100) : 100;
+                html += `<tr class="hover:bg-slate-50">
+                    <td class="border p-2 text-center">${idx + 1}</td>
+                    <td class="border p-2 font-mono">${s.nisn}</td>
+                    <td class="border p-2 font-medium">${s.full_name}</td>
+                    <td class="border p-2 text-center">${s.gender}</td>
+                    <td class="border p-2 text-center font-bold text-emerald-700">${c.H}</td>
+                    <td class="border p-2 text-center font-bold text-rose-700">${c.T}</td>
+                    <td class="border p-2 text-center font-bold text-amber-700">${c.I}</td>
+                    <td class="border p-2 text-center font-bold">${pct}%</td>
+                </tr>`;
+            });
+            html += `</tbody></table>`;
+            container.innerHTML = html;
+        }
+    } catch (err) {
+        showToast('Gagal memuat rekap kegiatan: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+};
+
+// Override exportRecapToExcel agar file Excel sesuai dengan jenis rekap
+const _origExportExcel = exportRecapToExcel;
+exportRecapToExcel = function () {
+    if (!currentRecapMatrixData || currentRecapMatrixData.type !== 'kegiatan') {
+        return _origExportExcel();
+    }
+
+    const clsName = document.getElementById('recapClassSelect').selectedOptions[0]?.text || 'Kelas';
+    const d = currentRecapMatrixData;
+    const rows = [];
+
+    if (d.mode === 'monthly') {
+        const header = ['No', 'NISN', 'Nama Siswa', 'L/P'];
+        for (let i = 1; i <= d.daysInMonth; i++) header.push(String(i));
+        header.push('H (Ikut)', 'T (Tidak)', 'I (Izin)', 'Persentase (%)');
+        rows.push([`REKAP KEGIATAN "${d.activityName.toUpperCase()}" - ${SCHOOL_NAME} - ${clsName} (${d.month}/${d.year})`]);
+        rows.push(header);
+
+        d.students.forEach((s, idx) => {
+            let H = 0, T = 0, I = 0;
+            const row = [idx + 1, s.nisn, s.full_name, s.gender];
+            for (let i = 1; i <= d.daysInMonth; i++) {
+                const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
+                if (d.holidaySet.has(iso) || isSunday(d.year, d.month, i)) {
+                    row.push('L');
+                } else {
+                    const st = d.attMap[`${s.id}_${iso}`] || '';
+                    if (st === 'H') H++;
+                    if (st === 'T') T++;
+                    if (st === 'I') I++;
+                    row.push(st);
+                }
+            }
+            const tot = H + T + I;
+            row.push(H, T, I, tot > 0 ? Math.round((H / tot) * 100) : 100);
+            rows.push(row);
+        });
+    } else {
+        rows.push([`REKAP KEGIATAN "${d.activityName.toUpperCase()}" SEMESTER ${activePeriod?.semester || ''} ${activePeriod?.name || ''} - ${SCHOOL_NAME} - ${clsName}`]);
+        rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'H (Ikut)', 'T (Tidak)', 'I (Izin)', 'Persentase (%)']);
+        d.students.forEach((s, idx) => {
+            const c = d.counts[s.id];
+            const tot = c.H + c.T + c.I;
+            rows.push([idx + 1, s.nisn, s.full_name, s.gender, c.H, c.T, c.I, tot > 0 ? Math.round((c.H / tot) * 100) : 100]);
+        });
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Rekap Kegiatan');
+    const safeAct = d.activityName.replace(/[^a-zA-Z0-9]/g, '_');
+    XLSX.writeFile(wb, `Rekap_${safeAct}_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`);
+    showToast('File Excel Rekap Kegiatan berhasil diunduh!');
+};
