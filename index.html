@@ -190,7 +190,19 @@
             <!-- ======================= TAB 2: REKAPITULASI ======================= -->
             <div id="view-rekap" class="hidden space-y-3">
                 <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <!-- Pilihan Jenis Rekap -->
+                    <div class="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                        <button type="button" id="btnRecapTypeAbsensi" onclick="switchRecapType('absensi')"
+                            class="py-2 rounded-lg text-xs font-bold bg-white text-emerald-700 shadow-sm transition">
+                            📋 Rekap Absensi
+                        </button>
+                        <button type="button" id="btnRecapTypeKegiatan" onclick="switchRecapType('kegiatan')"
+                            class="py-2 rounded-lg text-xs font-semibold text-slate-500 transition">
+                            🕌 Rekap Kegiatan
+                        </button>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
                         <div>
                             <label class="block text-[11px] font-semibold text-slate-500 mb-1">Mode Rekap</label>
                             <select id="recapModeSelect" onchange="loadRecap()" class="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white">
@@ -201,6 +213,10 @@
                         <div>
                             <label class="block text-[11px] font-semibold text-slate-500 mb-1">Kelas</label>
                             <select id="recapClassSelect" onchange="loadRecap()" class="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white"></select>
+                        </div>
+                        <div id="recapActivityWrap" class="hidden">
+                            <label class="block text-[11px] font-semibold text-emerald-700 mb-1">Pilih Kegiatan</label>
+                            <select id="recapActivitySelect" onchange="loadRecap()" class="w-full px-2.5 py-2 rounded-xl border border-emerald-400 text-xs sm:text-sm bg-emerald-50 font-semibold text-emerald-900"></select>
                         </div>
                         <div id="recapMonthWrap">
                             <label class="block text-[11px] font-semibold text-slate-500 mb-1">Pilih Bulan</label>
