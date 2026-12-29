@@ -20,10 +20,12 @@ let parsedExcelStudents = [];
 // State Naik Kelas / Tamat
 let promoteCandidates = { 7: [], 8: [], 9: [] };
 
-// State Modul SIRAH (Kegiatan Rutinitas)
+// State Modul SIRAH (Kegiatan Rutinitas Per Siswa)
 let routineActivities = [];
 let routineDate = getTodayISO();
 let routineClassId = null;
+let routineState = {}; // student_id -> 'H' | 'T' | 'I'
+let routineStudentsCache = [];
 
 // =================================================================
 // UTILITAS DASAR
@@ -180,7 +182,7 @@ function populateClassSelects() {
     const isAdmin = currentUser.role === 'ADMIN';
     const classOptions = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
 
-    ['dailyClassSelect', 'recapClassSelect', 'studentFilterClass', 'studentFormClass', 'userFormClass'].forEach(id => {
+    ['dailyClassSelect', 'routineClassSelect', 'recapClassSelect', 'studentFilterClass', 'studentFormClass', 'userFormClass'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
         if (id === 'studentFilterClass') {
@@ -191,10 +193,10 @@ function populateClassSelects() {
             el.innerHTML = classOptions;
         }
 
-        if ((id === 'dailyClassSelect' || id === 'recapClassSelect') && !isAdmin && currentUser.class_id) {
+        if ((id === 'dailyClassSelect' || id === 'routineClassSelect' || id === 'recapClassSelect') && !isAdmin && currentUser.class_id) {
             el.value = currentUser.class_id;
             el.disabled = true;
-        } else if (id === 'dailyClassSelect' && dailyClassId) {
+        } else if ((id === 'dailyClassSelect' || id === 'routineClassSelect') && dailyClassId) {
             el.value = dailyClassId;
             el.disabled = !isAdmin;
         } else {
@@ -224,7 +226,7 @@ function switchTab(tabName) {
     if (tabName === 'siswa') loadStudentsTable();
     if (tabName === 'pengaturan') {
         loadAdminSettings();
-        loadAdminActivities();
+        loadAdminRoutines();
     }
 }
 
@@ -683,7 +685,7 @@ async function loadStudentsTable() {
 
         const tbody = document.getElementById('studentsTableBody');
         if (!data || data.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-slate-400">Tidak ada data siswa.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-slate-400">Tidak ada data siswa.</td></tr>`;
             return;
         }
 
@@ -865,25 +867,30 @@ async function saveExcelStudentsBulk() {
 async function loadAdminSettings() {
     await loadInitialMeta();
 
-    // Render daftar Tahun Ajaran
-    document.getElementById('periodsList').innerHTML = allPeriods.map(p => `
-        <div class="flex items-center justify-between p-2.5 rounded-lg border ${p.is_active ? 'bg-emerald-50 border-emerald-300' : 'bg-white'}">
-            <div>
-                <div class="font-semibold text-sm">${p.name} - Semester ${p.semester}</div>
-                <div class="text-xs text-slate-500">${p.is_active ? '🟢 Sedang Aktif' : 'Arsip'}</div>
+    const periodsContainer = document.getElementById('academicYearsList') || document.getElementById('periodsList');
+    if (periodsContainer) {
+        periodsContainer.innerHTML = allPeriods.map(p => `
+            <div class="flex items-center justify-between p-2.5 rounded-lg border ${p.is_active ? 'bg-emerald-50 border-emerald-300' : 'bg-white'}">
+                <div>
+                    <div class="font-semibold text-sm">${p.name} - Semester ${p.semester}</div>
+                    <div class="text-xs text-slate-500">${p.is_active ? '🟢 Sedang Aktif' : 'Arsip'}</div>
+                </div>
+                ${!p.is_active ? `<button onclick="activatePeriod('${p.id}')" class="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Aktifkan</button>` : ''}
             </div>
-            ${!p.is_active ? `<button onclick="activatePeriod('${p.id}')" class="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Aktifkan</button>` : ''}
-        </div>
-    `).join('');
+        `).join('');
+    }
 
-    // Render daftar Akun Petugas
-    document.getElementById('usersListBody').innerHTML = allUsersList.map(u => `
-        <tr class="border-b">
-            <td class="p-2 font-medium">${u.full_name}</td>
-            <td class="p-2 text-center">${u.role}</td>
-            <td class="p-2 text-center">${u.classes?.name || 'Semua'}</td>
-        </tr>
-    `).join('');
+    const usersContainer = document.getElementById('adminUsersList') || document.getElementById('usersListBody');
+    if (usersContainer) {
+        usersContainer.innerHTML = allUsersList.map(u => `
+            <div class="flex items-center justify-between p-2.5 rounded-lg border bg-slate-50 text-xs">
+                <div>
+                    <div class="font-bold text-slate-800">${u.full_name}</div>
+                    <div class="text-[11px] text-slate-500">${u.role} • ${u.classes?.name || 'Semua Kelas'}</div>
+                </div>
+            </div>
+        `).join('');
+    }
 }
 
 async function addNewPeriod(e) {
@@ -1009,15 +1016,12 @@ async function executePromotion() {
 
     try {
         setLoading(true);
-        // 1. Kelas 9 -> TAMAT
         if (ids9.length > 0) {
             await db.from('students').update({ status: 'TAMAT', graduated_year: gradYear }).in('id', ids9);
         }
-        // 2. Kelas 8 -> Kelas 9
         if (ids8.length > 0 && class9Id) {
             await db.from('students').update({ class_id: class9Id }).in('id', ids8);
         }
-        // 3. Kelas 7 -> Kelas 8
         if (ids7.length > 0 && class8Id) {
             await db.from('students').update({ class_id: class8Id }).in('id', ids7);
         }
@@ -1033,12 +1037,14 @@ async function executePromotion() {
 }
 
 // =================================================================
-// MODUL SIRAH: KEGIATAN RUTINITAS DINAMIS & LAPORAN HARIAN
+// MODUL SIRAH: RUTINITAS PER SISWA & KELOLA KEGIATAN (ADMIN)
 // =================================================================
 
 // --- A. KELOLA KEGIATAN DINAMIS (KHUSUS ADMIN) ---
-async function loadAdminActivities() {
-    if (currentUser?.role !== 'ADMIN') return;
+async function loadAdminRoutines() {
+    const container = document.getElementById('adminRoutineList');
+    if (!container) return;
+
     try {
         const { data, error } = await db
             .from('routine_activities')
@@ -1048,78 +1054,51 @@ async function loadAdminActivities() {
         if (error) throw error;
 
         routineActivities = data || [];
-        const tbody = document.getElementById('adminActivitiesBody');
-        if (!tbody) return;
-
         if (routineActivities.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" class="text-center py-4 text-slate-400">Belum ada kegiatan rutinitas.</td></tr>`;
+            container.innerHTML = `<p class="text-xs text-slate-400">Belum ada kegiatan. Klik "+ Kegiatan" untuk menambah.</p>`;
             return;
         }
 
-        tbody.innerHTML = routineActivities.map(act => `
-            <tr class="border-b hover:bg-slate-50">
-                <td class="p-2 text-center font-bold">${act.urutan}</td>
-                <td class="p-2 font-medium">${act.nama_kegiatan}</td>
-                <td class="p-2 text-center">
-                    <span class="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-semibold">${act.tipe_input}</span>
-                </td>
-                <td class="p-2 text-center">
-                    <button type="button" onclick="toggleActivityActive('${act.id}', ${!act.is_active})"
-                        class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${act.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}">
-                        ${act.is_active ? 'AKTIF' : 'NONAKTIF'}
+        container.innerHTML = routineActivities.map(a => `
+            <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50">
+                <div class="min-w-0">
+                    <div class="text-xs font-bold text-slate-800 truncate">${a.nama_kegiatan}</div>
+                    <div class="text-[10px] text-slate-500">Status: ${a.is_active ? 'Aktif' : 'Nonaktif'}</div>
+                </div>
+                <div class="flex gap-1.5 shrink-0">
+                    <button type="button" onclick="toggleActivityActive('${a.id}', ${!a.is_active})"
+                        class="px-2 py-1 rounded-lg text-[10px] font-bold ${a.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}">
+                        ${a.is_active ? 'AKTIF' : 'NONAKTIF'}
                     </button>
-                </td>
-                <td class="p-2 text-center whitespace-nowrap">
-                    <button type="button" onclick='editActivityForm(${JSON.stringify(act).replace(/'/g, "&#39;")})' class="text-sky-600 font-semibold mr-2">Edit</button>
-                    <button type="button" onclick="deleteActivity('${act.id}')" class="text-rose-600 font-semibold">Hapus</button>
-                </td>
-            </tr>
+                    <button type="button" onclick="deleteRoutineActivity('${a.id}')"
+                        class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-[11px] font-semibold hover:bg-rose-200">
+                        Hapus
+                    </button>
+                </div>
+            </div>
         `).join('');
     } catch (err) {
         showToast('Gagal memuat daftar kegiatan: ' + err.message, 'error');
     }
 }
 
-function editActivityForm(act) {
-    document.getElementById('actFormId').value = act.id;
-    document.getElementById('actFormName').value = act.nama_kegiatan;
-    document.getElementById('actFormType').value = act.tipe_input;
-    document.getElementById('actFormOrder').value = act.urutan;
-    document.getElementById('actFormSubmitBtn').textContent = 'Simpan Perubahan';
-    document.getElementById('actFormCancelBtn').classList.remove('hidden');
-}
-
-function resetActivityForm() {
-    document.getElementById('actFormId').value = '';
-    document.getElementById('actFormName').value = '';
-    document.getElementById('actFormType').value = 'YA_TIDAK';
-    document.getElementById('actFormOrder').value = routineActivities.length + 1;
-    document.getElementById('actFormSubmitBtn').textContent = '+ Tambah Kegiatan';
-    document.getElementById('actFormCancelBtn').classList.add('hidden');
-}
-
-async function saveActivityForm(e) {
-    e.preventDefault();
-    const id = document.getElementById('actFormId').value;
-    const payload = {
-        nama_kegiatan: document.getElementById('actFormName').value.trim(),
-        tipe_input: document.getElementById('actFormType').value,
-        urutan: parseInt(document.getElementById('actFormOrder').value, 10) || 1
-    };
-
-    if (!payload.nama_kegiatan) return;
+async function openRoutineModal() {
+    const nama = prompt('Masukkan nama kegiatan rutinitas baru (misal: Sholat Dhuha, Yasinan, Piket Kebersihan):');
+    if (!nama || !nama.trim()) return;
 
     try {
         setLoading(true);
-        const { error } = id
-            ? await db.from('routine_activities').update(payload).eq('id', id)
-            : await db.from('routine_activities').insert({ ...payload, is_active: true });
+        const { error } = await db.from('routine_activities').insert({
+            nama_kegiatan: nama.trim(),
+            tipe_input: 'YA_TIDAK',
+            is_active: true,
+            urutan: routineActivities.length + 1
+        });
         if (error) throw error;
-        showToast(id ? 'Kegiatan diperbarui!' : 'Kegiatan baru ditambahkan!');
-        resetActivityForm();
-        loadAdminActivities();
+        showToast('Kegiatan baru berhasil ditambahkan!');
+        await loadAdminRoutines();
     } catch (err) {
-        showToast('Gagal menyimpan kegiatan: ' + err.message, 'error');
+        showToast('Gagal menambah kegiatan: ' + err.message, 'error');
     } finally {
         setLoading(false);
     }
@@ -1131,7 +1110,7 @@ async function toggleActivityActive(id, newState) {
         const { error } = await db.from('routine_activities').update({ is_active: newState }).eq('id', id);
         if (error) throw error;
         showToast(newState ? 'Kegiatan diaktifkan!' : 'Kegiatan dinonaktifkan.');
-        loadAdminActivities();
+        loadAdminRoutines();
     } catch (err) {
         showToast('Gagal mengubah status: ' + err.message, 'error');
     } finally {
@@ -1139,14 +1118,14 @@ async function toggleActivityActive(id, newState) {
     }
 }
 
-async function deleteActivity(id) {
-    if (!confirm('Hapus kegiatan ini? Semua riwayat laporan terkait juga akan ikut terhapus. (Saran: gunakan tombol Nonaktif jika ingin menyimpan riwayat lama).')) return;
+async function deleteRoutineActivity(id) {
+    if (!confirm('Hapus kegiatan ini beserta seluruh catatan siswanya?')) return;
     try {
         setLoading(true);
         const { error } = await db.from('routine_activities').delete().eq('id', id);
         if (error) throw error;
-        showToast('Kegiatan dihapus.');
-        loadAdminActivities();
+        showToast('Kegiatan berhasil dihapus.');
+        loadAdminRoutines();
     } catch (err) {
         showToast('Gagal menghapus kegiatan: ' + err.message, 'error');
     } finally {
@@ -1154,182 +1133,183 @@ async function deleteActivity(id) {
     }
 }
 
-// --- B. LAPORAN KEGIATAN HARIAN (SEKRETARIS / WALI_KELAS / ADMIN) ---
+// --- B. LAPORAN KEGIATAN PER SISWA (SEKRETARIS / WALI_KELAS / ADMIN) ---
 async function loadRoutineView() {
-    const classSel = document.getElementById('routineClassSelect');
-    const dateInput = document.getElementById('routineDateInput');
+    const dateEl = document.getElementById('routineDateInput');
+    const classEl = document.getElementById('routineClassSelect');
+    const actEl = document.getElementById('routineActivitySelect');
+    const listEl = document.getElementById('routineStudentList');
+    const badgeEl = document.getElementById('routineSavedBadge');
 
-    if (classSel && classSel.options.length === 0) {
-        classSel.innerHTML = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+    if (!dateEl || !classEl || !actEl || !listEl) return;
+
+    if (!dateEl.value) dateEl.value = getTodayISO();
+    if (classEl.options.length === 0) {
+        classEl.innerHTML = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
         if (currentUser.role !== 'ADMIN' && currentUser.class_id) {
-            classSel.value = currentUser.class_id;
-            classSel.disabled = true;
+            classEl.value = currentUser.class_id;
+            classEl.disabled = true;
         }
     }
-    if (!dateInput.value) dateInput.value = getTodayISO();
-
-    routineDate = dateInput.value;
-    routineClassId = classSel.value;
-
-    if (!activePeriod || !routineClassId) return;
 
     try {
         setLoading(true);
-        const [actRes, repRes] = await Promise.all([
-            db.from('routine_activities')
-                .select('*')
-                .eq('is_active', true)
-                .order('urutan', { ascending: true }),
-            db.from('routine_reports')
-                .select('*')
-                .eq('period_id', activePeriod.id)
-                .eq('class_id', routineClassId)
-                .eq('date', routineDate)
-        ]);
+        // 1. Muat kegiatan aktif
+        const { data: activities, error: actErr } = await db
+            .from('routine_activities')
+            .select('*')
+            .eq('is_active', true)
+            .order('urutan', { ascending: true });
+        if (actErr) throw actErr;
 
-        const activeActs = actRes.data || [];
-        const repMap = {};
-        let savedInfo = null;
-        (repRes.data || []).forEach(r => {
-            repMap[r.activity_id] = r.nilai;
-            savedInfo = { by: r.recorded_by, at: r.updated_at };
-        });
-
-        const badge = document.getElementById('routineSavedBadge');
-        if (savedInfo) {
-            badge.classList.remove('hidden');
-            badge.innerHTML = `✅ <strong>Sudah Lapor</strong> oleh ${savedInfo.by} (${formatTimeID(savedInfo.at)})`;
-        } else {
-            badge.classList.add('hidden');
+        const prevAct = actEl.value;
+        actEl.innerHTML = (activities || []).map(a =>
+            `<option value="${a.id}">${a.nama_kegiatan}</option>`
+        ).join('') || `<option value="">Belum ada kegiatan aktif</option>`;
+        if (prevAct && activities?.some(a => a.id === prevAct)) {
+            actEl.value = prevAct;
         }
 
-        const container = document.getElementById('routineFormContainer');
-        if (activeActs.length === 0) {
-            container.innerHTML = `<div class="text-center py-6 text-slate-400 text-sm bg-white rounded-xl border">Belum ada kegiatan rutinitas aktif.</div>`;
-            document.getElementById('btnSaveRoutine').classList.add('hidden');
+        routineDate = dateEl.value;
+        routineClassId = classEl.value;
+        const activityId = actEl.value;
+
+        if (!activePeriod || !routineClassId || !activityId) {
+            listEl.innerHTML = `<div class="bg-white p-4 rounded-xl border text-center text-xs text-slate-400">Pilih tanggal, kelas, dan kegiatan terlebih dahulu.</div>`;
             return;
         }
 
-        document.getElementById('btnSaveRoutine').classList.remove('hidden');
-        container.innerHTML = activeActs.map(act => {
-            const val = repMap[act.id] ?? '';
-            let inputHtml = '';
+        // 2. Ambil daftar siswa & log yang sudah tersimpan
+        const [studentsRes, logsRes] = await Promise.all([
+            db.from('students')
+                .select('id, nisn, full_name, gender')
+                .eq('class_id', routineClassId)
+                .eq('status', 'AKTIF')
+                .order('full_name', { ascending: true }),
+            db.from('student_routine_logs')
+                .select('*')
+                .eq('period_id', activePeriod.id)
+                .eq('class_id', routineClassId)
+                .eq('activity_id', activityId)
+                .eq('date', routineDate)
+        ]);
 
-            if (act.tipe_input === 'YA_TIDAK') {
-                const isYa = val === 'YA' || val === '';
-                inputHtml = `
-                    <div class="flex gap-2 mt-2">
-                        <label class="flex-1 cursor-pointer">
-                            <input type="radio" name="act_${act.id}" value="YA" ${isYa ? 'checked' : ''} class="peer hidden">
-                            <div class="text-center py-2 rounded-xl border text-xs font-bold peer-checked:bg-emerald-600 peer-checked:text-white peer-checked:border-emerald-600 bg-slate-50 text-slate-600">
-                                ✅ Terlaksana (YA)
-                            </div>
-                        </label>
-                        <label class="flex-1 cursor-pointer">
-                            <input type="radio" name="act_${act.id}" value="TIDAK" ${val === 'TIDAK' ? 'checked' : ''} class="peer hidden">
-                            <div class="text-center py-2 rounded-xl border text-xs font-bold peer-checked:bg-rose-600 peer-checked:text-white peer-checked:border-rose-600 bg-slate-50 text-slate-600">
-                                ❌ Tidak
-                            </div>
-                        </label>
-                    </div>`;
-            } else if (act.tipe_input === 'JUMLAH') {
-                inputHtml = `
-                    <input type="number" min="0" name="act_${act.id}" value="${val}" placeholder="Masukkan jumlah siswa..."
-                        class="mt-2 w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-emerald-500">`;
-            } else {
-                inputHtml = `
-                    <textarea name="act_${act.id}" rows="2" placeholder="Catatan singkat / kendala..."
-                        class="mt-2 w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-emerald-500">${val}</textarea>`;
-            }
+        routineStudentsCache = studentsRes.data || [];
+        routineState = {};
 
+        const logMap = {};
+        let savedInfo = null;
+        (logsRes.data || []).forEach(l => {
+            logMap[l.student_id] = l.status;
+            savedInfo = { by: l.recorded_by, at: l.updated_at };
+        });
+
+        if (savedInfo) {
+            badgeEl.classList.remove('hidden');
+            badgeEl.innerHTML = `✅ <strong>Sudah Diisi</strong> oleh ${savedInfo.by} (${formatTimeID(savedInfo.at)})`;
+        } else {
+            badgeEl.classList.add('hidden');
+        }
+
+        if (routineStudentsCache.length === 0) {
+            listEl.innerHTML = `<div class="bg-white p-6 rounded-xl border text-center text-xs text-slate-400">Belum ada siswa aktif di kelas ini.</div>`;
+            updateRoutineCounters();
+            return;
+        }
+
+        listEl.innerHTML = routineStudentsCache.map((s, idx) => {
+            const st = logMap[s.id] || 'H';
+            routineState[s.id] = st;
             return `
-                <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm routine-item" data-id="${act.id}" data-type="${act.tipe_input}">
-                    <div class="font-semibold text-sm text-slate-800">${act.urutan}. ${act.nama_kegiatan}</div>
-                    ${inputHtml}
-                </div>`;
+            <div class="bg-white rounded-xl border border-slate-200 px-3 py-2.5 flex items-center justify-between gap-2 shadow-sm">
+                <div class="min-w-0">
+                    <div class="text-xs font-bold text-slate-800 truncate">${idx + 1}. ${s.full_name}</div>
+                    <div class="text-[10px] text-slate-400">${s.gender || '-'} • ${s.nisn || '-'}</div>
+                </div>
+                <div class="flex gap-1 shrink-0" id="rbtn-group-${s.id}">
+                    <button type="button" onclick="setRoutineStatus('${s.id}','H')"
+                        class="w-9 h-8 rounded-lg text-xs font-bold border transition ${st === 'H' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'}">H</button>
+                    <button type="button" onclick="setRoutineStatus('${s.id}','T')"
+                        class="w-9 h-8 rounded-lg text-xs font-bold border transition ${st === 'T' ? 'bg-rose-600 text-white border-rose-600' : 'bg-slate-50 text-slate-600 border-slate-200'}">T</button>
+                    <button type="button" onclick="setRoutineStatus('${s.id}','I')"
+                        class="w-9 h-8 rounded-lg text-xs font-bold border transition ${st === 'I' ? 'bg-amber-500 text-white border-amber-500' : 'bg-slate-50 text-slate-600 border-slate-200'}">I</button>
+                </div>
+            </div>`;
         }).join('');
 
-        loadRoutineRecapSimple();
+        updateRoutineCounters();
     } catch (err) {
-        showToast('Gagal memuat kegiatan: ' + err.message, 'error');
+        showToast('Gagal memuat rutinitas siswa: ' + err.message, 'error');
     } finally {
         setLoading(false);
     }
 }
 
-async function saveRoutineReport() {
-    if (!activePeriod || !routineClassId) return;
-    const items = document.querySelectorAll('.routine-item');
-    if (items.length === 0) return;
-
-    const payload = [];
-    items.forEach(el => {
-        const activity_id = el.dataset.id;
-        const type = el.dataset.type;
-        let nilai = '';
-
-        if (type === 'YA_TIDAK') {
-            const checked = el.querySelector(`input[name="act_${activity_id}"]:checked`);
-            nilai = checked ? checked.value : 'YA';
-        } else {
-            const inp = el.querySelector(`[name="act_${activity_id}"]`);
-            nilai = inp ? inp.value.trim() : '';
-        }
-
-        payload.push({
-            period_id: activePeriod.id,
-            class_id: routineClassId,
-            activity_id,
-            date: routineDate,
-            nilai: nilai || '-',
-            recorded_by: currentUser.full_name,
-            updated_at: new Date().toISOString()
+function setRoutineStatus(studentId, status) {
+    routineState[studentId] = status;
+    const group = document.getElementById(`rbtn-group-${studentId}`);
+    if (group) {
+        const btns = group.querySelectorAll('button');
+        const map = ['H', 'T', 'I'];
+        const activeClasses = {
+            H: 'bg-emerald-600 text-white border-emerald-600',
+            T: 'bg-rose-600 text-white border-rose-600',
+            I: 'bg-amber-500 text-white border-amber-500'
+        };
+        btns.forEach((b, i) => {
+            const code = map[i];
+            b.className = `w-9 h-8 rounded-lg text-xs font-bold border transition ${
+                code === status ? activeClasses[code] : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`;
         });
+    }
+    updateRoutineCounters();
+}
+
+function updateRoutineCounters() {
+    let h = 0, t = 0, i = 0;
+    Object.values(routineState).forEach(v => {
+        if (v === 'H') h++;
+        else if (v === 'T') t++;
+        else if (v === 'I') i++;
     });
+    const elH = document.getElementById('rCntH');
+    const elT = document.getElementById('rCntT');
+    const elI = document.getElementById('rCntI');
+    if (elH) elH.textContent = h;
+    if (elT) elT.textContent = t;
+    if (elI) elI.textContent = i;
+}
+
+async function saveRoutineReport() {
+    const activityId = document.getElementById('routineActivitySelect')?.value;
+    if (!activePeriod || !routineClassId || !activityId || routineStudentsCache.length === 0) {
+        showToast('Pastikan tanggal, kelas, kegiatan, dan siswa tersedia!', 'warning');
+        return;
+    }
+
+    const payload = routineStudentsCache.map(s => ({
+        period_id: activePeriod.id,
+        class_id: routineClassId,
+        activity_id: activityId,
+        student_id: s.id,
+        date: routineDate,
+        status: routineState[s.id] || 'H',
+        recorded_by: currentUser.full_name,
+        updated_at: new Date().toISOString()
+    }));
 
     try {
         setLoading(true);
         const { error } = await db
-            .from('routine_reports')
-            .upsert(payload, { onConflict: 'period_id,class_id,activity_id,date' });
+            .from('student_routine_logs')
+            .upsert(payload, { onConflict: 'period_id,activity_id,student_id,date' });
         if (error) throw error;
-        showToast('Laporan kegiatan harian berhasil disimpan!');
-        loadRoutineView();
+        showToast('Rutinitas siswa hari ini berhasil disimpan!');
+        await loadRoutineView();
     } catch (err) {
-        showToast('Gagal menyimpan laporan: ' + err.message, 'error');
+        showToast('Gagal menyimpan rutinitas: ' + err.message, 'error');
     } finally {
         setLoading(false);
-    }
-}
-
-// --- C. REKAP KEGIATAN SEDERHANA (PER TANGGAL & KELAS) ---
-async function loadRoutineRecapSimple() {
-    const tbody = document.getElementById('routineRecapBody');
-    if (!tbody || !activePeriod || !routineClassId) return;
-
-    try {
-        const { data, error } = await db
-            .from('routine_reports')
-            .select('nilai, recorded_by, updated_at, routine_activities(nama_kegiatan, urutan)')
-            .eq('period_id', activePeriod.id)
-            .eq('class_id', routineClassId)
-            .eq('date', routineDate);
-        if (error) throw error;
-
-        if (!data || data.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="3" class="text-center py-4 text-slate-400">Belum ada laporan pada tanggal ini.</td></tr>`;
-            return;
-        }
-
-        const sorted = data.sort((a, b) => (a.routine_activities?.urutan || 0) - (b.routine_activities?.urutan || 0));
-        tbody.innerHTML = sorted.map(r => `
-            <tr class="border-b">
-                <td class="p-2 font-medium">${r.routine_activities?.nama_kegiatan || '-'}</td>
-                <td class="p-2 text-center font-bold ${r.nilai === 'YA' ? 'text-emerald-700' : r.nilai === 'TIDAK' ? 'text-rose-600' : 'text-slate-700'}">${r.nilai}</td>
-                <td class="p-2 text-[11px] text-slate-500">${r.recorded_by}</td>
-            </tr>
-        `).join('');
-    } catch (err) {
-        console.error(err);
     }
 }
