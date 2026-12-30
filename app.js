@@ -1578,3 +1578,460 @@ exportRecapToExcel = function () {
     XLSX.writeFile(wb, `Rekap_${safeAct}_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`);
     showToast('File Excel Rekap Kegiatan berhasil diunduh!');
 };
+// =================================================================
+// MODUL BARU: MONITORING KEPALA MADRASAH & KETERLAMBATAN (GURU PIKET)
+// =================================================================
+let lateAllStudentsCache = [];
+
+// 1. Override enterApp agar tampilan awal & menu bawah sesuai Role baru
+const _origEnterApp = enterApp;
+enterApp = function () {
+    _origEnterApp();
+
+    const role = currentUser?.role;
+    const isAdmin = role === 'ADMIN';
+    const isKepsek = role === 'KEPALA_MADRASAH';
+    const isPiket = role === 'GURU_PIKET';
+
+    const showNav = (id, show) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', !show);
+    };
+
+    if (isAdmin) {
+        showNav('nav-monitoring', true);
+        showNav('nav-absensi', true);
+        showNav('nav-kegiatan', true);
+        showNav('nav-terlambat', true);
+        showNav('nav-rekap', true);
+        showNav('nav-siswa', true);
+        showNav('nav-pengaturan', true);
+        switchTab('absensi');
+    } else if (isKepsek) {
+        showNav('nav-monitoring', true);
+        showNav('nav-absensi', false);
+        showNav('nav-kegiatan', false);
+        showNav('nav-terlambat', true);
+        showNav('nav-rekap', true);
+        showNav('nav-siswa', false);
+        showNav('nav-pengaturan', false);
+        const rc = document.getElementById('recapClassSelect');
+        if (rc) rc.disabled = false;
+        switchTab('monitoring');
+    } else if (isPiket) {
+        showNav('nav-monitoring', false);
+        showNav('nav-absensi', false);
+        showNav('nav-kegiatan', false);
+        showNav('nav-terlambat', true);
+        showNav('nav-rekap', false);
+        showNav('nav-siswa', false);
+        showNav('nav-pengaturan', false);
+        switchTab('terlambat');
+    } else {
+        // WALI_KELAS / SEKRETARIS
+        showNav('nav-monitoring', false);
+        showNav('nav-terlambat', false);
+        showNav('nav-absensi', true);
+        showNav('nav-kegiatan', true);
+        showNav('nav-rekap', true);
+    }
+};
+
+// 2. Override switchTab agar mendukung tab 'monitoring' & 'terlambat'
+const _origSwitchTab = switchTab;
+switchTab = function (tabName) {
+    _origSwitchTab(tabName);
+    ['monitoring', 'terlambat'].forEach(t => {
+        const view = document.getElementById(`view-${t}`);
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (view) view.classList.toggle('hidden', t !== tabName);
+        if (navBtn) {
+            navBtn.classList.toggle('text-emerald-700', t === tabName);
+            navBtn.classList.toggle('font-bold', t === tabName);
+            navBtn.classList.toggle('text-slate-500', t !== tabName);
+        }
+    });
+
+    if (tabName === 'monitoring') loadMonitoringDashboard();
+    if (tabName === 'terlambat') loadLatenessView();
+};
+
+// =================================================================
+// A. DASHBOARD MONITORING KEPALA MADRASAH & ADMIN (READ-ONLY)
+// =================================================================
+async function loadMonitoringDashboard() {
+    const dateEl = document.getElementById('monDateInput');
+    if (!dateEl) return;
+    if (!dateEl.value) dateEl.value = getTodayISO();
+    const targetDate = dateEl.value;
+    if (!activePeriod) return;
+
+    try {
+        setLoading(true);
+        const [attRes, rouRes, lateRes] = await Promise.all([
+            db.from('attendance_records')
+                .select('class_id, status, recorded_by, updated_at')
+                .eq('period_id', activePeriod.id)
+                .eq('date', targetDate),
+            db.from('student_routine_logs')
+                .select('class_id, status, recorded_by')
+                .eq('period_id', activePeriod.id)
+                .eq('date', targetDate),
+            db.from('student_lateness')
+                .select('*, students(full_name, nisn), classes(name)')
+                .eq('period_id', activePeriod.id)
+                .eq('date', targetDate)
+                .order('created_at', { ascending: false })
+        ]);
+
+        const atts = attRes.data || [];
+        const rous = rouRes.data || [];
+        const lates = lateRes.data || [];
+
+        // Ringkasan angka atas
+        let tH = 0, tSI = 0, tA = 0;
+        atts.forEach(a => {
+            if (a.status === 'H') tH++;
+            else if (a.status === 'S' || a.status === 'I') tSI++;
+            else if (a.status === 'A') tA++;
+        });
+        document.getElementById('monTotalH').textContent = tH;
+        document.getElementById('monTotalSI').textContent = tSI;
+        document.getElementById('monTotalA').textContent = tA;
+        document.getElementById('monTotalLate').textContent = lates.length;
+
+        // Kartu status per kelas
+        const classCardsEl = document.getElementById('monClassCards');
+        classCardsEl.innerHTML = allClasses.map(c => {
+            const cAtt = atts.filter(a => a.class_id === c.id);
+            const cRou = rous.filter(r => r.class_id === c.id);
+            const cH = cAtt.filter(a => a.status === 'H').length;
+            const cS = cAtt.filter(a => a.status === 'S').length;
+            const cI = cAtt.filter(a => a.status === 'I').length;
+            const cA = cAtt.filter(a => a.status === 'A').length;
+            const absDone = cAtt.length > 0;
+            const rouDone = cRou.length > 0;
+
+            return `
+            <div class="p-3 rounded-xl border ${absDone ? 'bg-emerald-50/50 border-emerald-200' : 'bg-slate-50 border-slate-200'} flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <div class="font-bold text-sm text-slate-800">${c.name}</div>
+                    <div class="text-[11px] mt-0.5 flex flex-wrap gap-2">
+                        <span class="${absDone ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}">
+                            Absensi: ${absDone ? `✅ Sudah (${cH}H/${cS}S/${cI}I/${cA}A)` : '⏳ Belum Diabsen'}
+                        </span>
+                        <span class="${rouDone ? 'text-teal-700 font-semibold' : 'text-slate-400'}">
+                            • Kegiatan: ${rouDone ? '✅ Sudah Lapor' : 'Belum'}
+                        </span>
+                    </div>
+                </div>
+            </div>`;
+        }).join('');
+
+        // Daftar terlambat hari ini di Dashboard
+        const monLateEl = document.getElementById('monLateList');
+        if (lates.length === 0) {
+            monLateEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-4">Tidak ada siswa terlambat pada tanggal ini.</div>`;
+        } else {
+            monLateEl.innerHTML = lates.map((l, i) => `
+                <div class="p-2.5 rounded-xl border border-amber-200 bg-amber-50/40 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold text-slate-800 truncate">${i + 1}. ${l.students?.full_name || '-'} (${l.classes?.name || '-'})</div>
+                        <div class="text-[11px] text-slate-600">${l.reason}${l.follow_up ? ' • ' + l.follow_up : ''}</div>
+                    </div>
+                    <span class="shrink-0 text-[11px] font-bold px-2 py-1 rounded-lg bg-amber-100 text-amber-800">${l.arrival_time || '-'}</span>
+                </div>
+            `).join('');
+        }
+    } catch (err) {
+        showToast('Gagal memuat dashboard monitoring: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// =================================================================
+// B. KETERLAMBATAN SISWA (GURU PIKET, ADMIN & READ-ONLY KEPSEK)
+// =================================================================
+async function loadLatenessView() {
+    const dateEl = document.getElementById('lateDateInput');
+    const timeEl = document.getElementById('lateTimeInput');
+    const inputCard = document.getElementById('lateInputCard');
+    const classFilter = document.getElementById('lateClassFilter');
+    if (!dateEl) return;
+
+    if (!dateEl.value) dateEl.value = getTodayISO();
+    if (timeEl && !timeEl.value) {
+        const now = new Date();
+        timeEl.value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    }
+
+    // Sembunyikan form input untuk Kepala Madrasah (Read-Only)
+    const isReadOnly = currentUser?.role === 'KEPALA_MADRASAH';
+    if (inputCard) inputCard.classList.toggle('hidden', isReadOnly);
+
+    if (classFilter && classFilter.options.length === 0) {
+        classFilter.innerHTML = `<option value="ALL">Semua Kelas</option>` +
+            allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+    }
+
+    try {
+        setLoading(true);
+        if (lateAllStudentsCache.length === 0) {
+            const { data } = await db.from('students')
+                .select('id, nisn, full_name, gender, class_id, classes(name)')
+                .eq('status', 'AKTIF')
+                .order('full_name', { ascending: true });
+            lateAllStudentsCache = data || [];
+        }
+        renderLateStudentOptions();
+
+        const targetDate = dateEl.value;
+        const { data: lates, error } = await db.from('student_lateness')
+            .select('*, students(full_name, nisn), classes(name)')
+            .eq('period_id', activePeriod.id)
+            .eq('date', targetDate)
+            .order('created_at', { ascending: false });
+        if (error) throw error;
+
+        const listEl = document.getElementById('lateTodayList');
+        const countEl = document.getElementById('lateTodayCount');
+        if (countEl) countEl.textContent = `${(lates || []).length} siswa`;
+
+        if (!lates || lates.length === 0) {
+            listEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-6">Belum ada catatan keterlambatan pada tanggal ini.</div>`;
+            return;
+        }
+
+        listEl.innerHTML = lates.map((l, idx) => `
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                    <div class="text-xs font-bold text-slate-800 truncate">${idx + 1}. ${l.students?.full_name || '-'} <span class="font-normal text-slate-500">(${l.classes?.name || '-'})</span></div>
+                    <div class="text-[11px] text-slate-600 mt-0.5">⏰ <strong>${l.arrival_time || '-'}</strong> • ${l.reason}</div>
+                    <div class="text-[10px] text-slate-500">${l.follow_up || ''}${l.note ? ' • ' + l.note : ''} • Dicatat: ${l.recorded_by}</div>
+                </div>
+                ${!isReadOnly ? `
+                    <button type="button" onclick="deleteLatenessRecord('\${l.id}')"
+                        class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-[10px] font-bold hover:bg-rose-200">
+                        Hapus
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    } catch (err) {
+        showToast('Gagal memuat keterlambatan: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function renderLateStudentOptions() {
+    const classId = document.getElementById('lateClassFilter')?.value || 'ALL';
+    const kw = (document.getElementById('lateSearchInput')?.value || '').trim().toLowerCase();
+    const sel = document.getElementById('lateStudentSelect');
+    if (!sel) return;
+
+    const filtered = lateAllStudentsCache.filter(s => {
+        const matchClass = classId === 'ALL' || s.class_id === classId;
+        const matchKw = !kw || s.full_name.toLowerCase().includes(kw) || (s.nisn || '').includes(kw);
+        return matchClass && matchKw;
+    });
+
+    sel.innerHTML = `<option value="">-- Pilih Siswa (${filtered.length} ditemukan) --</option>` +
+        filtered.map(s => `<option value="${s.id}" data-class="${s.class_id}">${s.full_name} — ${s.classes?.name || '-'}</option>`).join('');
+}
+
+async function saveLatenessRecord(e) {
+    e.preventDefault();
+    const sel = document.getElementById('lateStudentSelect');
+    const studentId = sel.value;
+    const classId = sel.selectedOptions[0]?.dataset?.class;
+    const date = document.getElementById('lateDateInput').value || getTodayISO();
+    const arrival_time = document.getElementById('lateTimeInput').value;
+    const reason = document.getElementById('lateReasonSelect').value;
+    const follow_up = document.getElementById('lateFollowUpSelect').value;
+    const note = document.getElementById('lateNoteInput').value.trim() || null;
+
+    if (!studentId || !classId || !activePeriod) {
+        showToast('Pilih siswa terlebih dahulu!', 'warning');
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const { error } = await db.from('student_lateness').insert({
+            period_id: activePeriod.id,
+            class_id: classId,
+            student_id: studentId,
+            date,
+            arrival_time,
+            reason,
+            follow_up,
+            note,
+            recorded_by: currentUser.full_name
+        });
+        if (error) throw error;
+
+        document.getElementById('lateNoteInput').value = '';
+        document.getElementById('lateSearchInput').value = '';
+        showToast('Catatan keterlambatan berhasil disimpan!');
+        await loadLatenessView();
+    } catch (err) {
+        showToast('Gagal menyimpan keterlambatan: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function deleteLatenessRecord(id) {
+    if (!confirm('Hapus catatan keterlambatan ini?')) return;
+    try {
+        setLoading(true);
+        const { error } = await db.from('student_lateness').delete().eq('id', id);
+        if (error) throw error;
+        showToast('Catatan keterlambatan dihapus.');
+        await loadLatenessView();
+    } catch (err) {
+        showToast('Gagal menghapus: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// =================================================================
+// C. REKAP KETERLAMBATAN (BULANAN/SEMESTER + EXPORT EXCEL)
+// =================================================================
+const _origSwitchRecapType = switchRecapType;
+switchRecapType = async function (type) {
+    currentRecapType = type;
+    const btnAbs = document.getElementById('btnRecapTypeAbsensi');
+    const btnKeg = document.getElementById('btnRecapTypeKegiatan');
+    const btnTer = document.getElementById('btnRecapTypeTerlambat');
+    const actWrap = document.getElementById('recapActivityWrap');
+
+    const activeCls = 'py-2 rounded-lg text-[11px] font-bold bg-white text-emerald-700 shadow-sm transition';
+    const idleCls = 'py-2 rounded-lg text-[11px] font-semibold text-slate-500 transition';
+
+    if (btnAbs) btnAbs.className = type === 'absensi' ? activeCls : idleCls;
+    if (btnKeg) btnKeg.className = type === 'kegiatan' ? activeCls : idleCls;
+    if (btnTer) btnTer.className = type === 'terlambat' ? activeCls : idleCls;
+
+    if (actWrap) actWrap.classList.toggle('hidden', type !== 'kegiatan');
+    if (type === 'kegiatan') await populateRecapActivities();
+
+    loadRecap();
+};
+
+const _origLoadRecap2 = loadRecap;
+loadRecap = async function () {
+    if (currentRecapType !== 'terlambat') {
+        return _origLoadRecap2();
+    }
+
+    const mode = document.getElementById('recapModeSelect').value;
+    const classId = document.getElementById('recapClassSelect').value;
+    const monthWrap = document.getElementById('recapMonthWrap');
+    monthWrap.classList.toggle('hidden', mode === 'semester');
+    if (!activePeriod || !classId) return;
+
+    try {
+        setLoading(true);
+        let q = db.from('student_lateness')
+            .select('*, students(full_name, nisn, gender)')
+            .eq('period_id', activePeriod.id)
+            .eq('class_id', classId);
+
+        let periodLabel = `Semester ${activePeriod.semester} ${activePeriod.name}`;
+        if (mode === 'monthly') {
+            const monthVal = document.getElementById('recapMonthInput').value;
+            const [year, month] = monthVal.split('-').map(Number);
+            const daysInMonth = getMonthDays(year, month);
+            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+            q = q.gte('date', startDate).lte('date', endDate);
+            periodLabel = `Bulan ${month}/${year}`;
+        }
+
+        const { data, error } = await q.order('date', { ascending: false });
+        if (error) throw error;
+
+        // Kelompokkan per siswa & urutkan dari paling sering terlambat
+        const grouped = {};
+        (data || []).forEach(r => {
+            if (!grouped[r.student_id]) {
+                grouped[r.student_id] = {
+                    nisn: r.students?.nisn || '-',
+                    full_name: r.students?.full_name || '-',
+                    gender: r.students?.gender || '-',
+                    count: 0,
+                    dates: []
+                };
+            }
+            grouped[r.student_id].count++;
+            grouped[r.student_id].dates.push(`${r.date} (${r.arrival_time || '-'})`);
+        });
+
+        const list = Object.values(grouped).sort((a, b) => b.count - a.count);
+        currentRecapMatrixData = { type: 'terlambat', mode, periodLabel, list };
+
+        const container = document.getElementById('recapTableContainer');
+        if (list.length === 0) {
+            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Tidak ada data keterlambatan pada periode ini.</div>`;
+            return;
+        }
+
+        container.innerHTML = `<table class="min-w-full text-xs border-collapse">
+            <thead class="bg-amber-600 text-white">
+                <tr>
+                    <th class="border p-2">No</th>
+                    <th class="border p-2 text-left">NISN</th>
+                    <th class="border p-2 text-left">Nama Siswa</th>
+                    <th class="border p-2">L/P</th>
+                    <th class="border p-2">Jml Telat</th>
+                    <th class="border p-2 text-left">Status Pembinaan</th>
+                    <th class="border p-2 text-left">Riwayat Tanggal</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${list.map((s, idx) => {
+                    const badge = s.count >= 5
+                        ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">Kritis (Panggil Ortu)</span>'
+                        : s.count >= 3
+                            ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">Perhatian (Pembinaan)</span>'
+                            : '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">Normal</span>';
+                    return `<tr class="hover:bg-slate-50">
+                        <td class="border p-2 text-center">\${idx + 1}</td>
+                        <td class="border p-2 font-mono">\${s.nisn}</td>
+                        <td class="border p-2 font-medium">\${s.full_name}</td>
+                        <td class="border p-2 text-center">\${s.gender}</td>
+                        <td class="border p-2 text-center font-bold">\${s.count}x</td>
+                        <td class="border p-2">\${badge}</td>
+                        <td class="border p-2 text-[11px] text-slate-600">\${s.dates.join(', ')}</td>
+                    </tr>`;
+                }).join('')}
+            </tbody>
+        </table>`;
+    } catch (err) {
+        showToast('Gagal memuat rekap terlambat: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+};
+
+const _origExportExcel2 = exportRecapToExcel;
+exportRecapToExcel = function () {
+    if (!currentRecapMatrixData || currentRecapMatrixData.type !== 'terlambat') {
+        return _origExportExcel2();
+    }
+    const clsName = document.getElementById('recapClassSelect').selectedOptions[0]?.text || 'Kelas';
+    const d = currentRecapMatrixData;
+    const rows = [
+        [`REKAP KETERLAMBATAN SISWA - ${SCHOOL_NAME} - ${clsName} (${d.periodLabel})`],
+        ['No', 'NISN', 'Nama Siswa', 'L/P', 'Jumlah Terlambat', 'Riwayat Tanggal & Jam']
+    ];
+    d.list.forEach((s, idx) => {
+        rows.push([idx + 1, s.nisn, s.full_name, s.gender, s.count, s.dates.join(', ')]);
+    });
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    X
