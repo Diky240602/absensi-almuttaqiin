@@ -59,8 +59,15 @@
 
                 <div>
                     <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Akses (4–6 Digit)</label>
-                    <input id="loginPinInput" type="password" inputmode="numeric" maxlength="6" placeholder="Masukkan PIN Anda" required
-                        class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm tracking-widest text-center bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <div class="relative">
+                        <input id="loginPinInput" type="password" inputmode="numeric" maxlength="6" placeholder="Masukkan PIN Anda" required
+                            class="w-full px-3 py-2.5 pr-10 rounded-xl border border-slate-300 text-sm tracking-widest text-center bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <button type="button" onclick="togglePinVisibility('loginPinInput', this)"
+                            class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-emerald-700"
+                            title="Lihat/Sembunyikan PIN">
+                            👁️
+                        </button>
+                    </div>
                 </div>
 
                 <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-sm shadow-md transition">
@@ -673,8 +680,15 @@
 
                 <div>
                     <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Akses (4–6 Digit Angka)</label>
-                    <input type="password" inputmode="numeric" maxlength="6" id="userFormPin" placeholder="Minimal 4 digit angka"
-                        class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <div class="relative">
+                        <input type="password" inputmode="numeric" maxlength="6" id="userFormPin" placeholder="Minimal 4 digit angka"
+                            class="w-full px-3 py-2 pr-10 rounded-xl border border-slate-300 text-sm tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <button type="button" onclick="togglePinVisibility('userFormPin', this)"
+                            class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-emerald-700"
+                            title="Lihat/Sembunyikan PIN">
+                            👁️
+                        </button>
+                    </div>
                     <p id="userFormPinHint" class="text-[10px] text-slate-400 mt-1">Wajib diisi saat membuat akun baru.</p>
                 </div>
 
