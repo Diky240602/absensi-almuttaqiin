@@ -1,5 +1,5 @@
 // =================================================================
-// STATE GLOBAL APLIKASI
+// STATE GLOBAL APLIKASI SIRAH - MTsS AL-MUTTAQIIN
 // =================================================================
 let currentUser = null;
 let activePeriod = null;
@@ -27,6 +27,13 @@ let routineClassId = null;
 let routineState = {}; // student_id -> 'H' | 'T' | 'I'
 let routineStudentsCache = [];
 
+// State Keterlambatan Siswa (Guru Piket)
+let lateAllStudentsCache = [];
+
+// State Rekapitulasi (Absensi / Kegiatan / Terlambat)
+let currentRecapType = 'absensi'; // 'absensi' | 'kegiatan' | 'terlambat'
+let currentRecapMatrixData = null;
+
 // =================================================================
 // UTILITAS DASAR
 // =================================================================
@@ -38,6 +45,7 @@ function getTodayISO() {
 
 function showToast(msg, type = 'success') {
     const toast = document.getElementById('toast');
+    if (!toast) return;
     toast.textContent = msg;
     toast.className = `fixed top-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium transition-all duration-300 ${
         type === 'error' ? 'bg-rose-600' : type === 'warning' ? 'bg-amber-600' : 'bg-emerald-600'
@@ -47,7 +55,8 @@ function showToast(msg, type = 'success') {
 }
 
 function setLoading(isLoading) {
-    document.getElementById('loadingOverlay').classList.toggle('hidden', !isLoading);
+    const el = document.getElementById('loadingOverlay');
+    if (el) el.classList.toggle('hidden', !isLoading);
 }
 
 function formatTimeID(isoString) {
@@ -71,8 +80,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadInitialMeta();
     const saved = sessionStorage.getItem('absensi_user');
     if (saved) {
-        currentUser = JSON.parse(saved);
-        enterApp();
+        try {
+            currentUser = JSON.parse(saved);
+            enterApp();
+        } catch (e) {
+            sessionStorage.removeItem('absensi_user');
+        }
     }
 });
 
@@ -90,7 +103,6 @@ async function loadInitialMeta() {
         allClasses = classesRes.data || [];
         allUsersList = usersRes.data || [];
 
-        // Isi dropdown login user
         const selUser = document.getElementById('loginUserSelect');
         if (selUser) {
             selUser.innerHTML = '<option value="">-- Pilih Nama / Jabatan --</option>' +
@@ -145,6 +157,7 @@ async function handleLogin(e) {
 function handleLogout() {
     sessionStorage.removeItem('absensi_user');
     currentUser = null;
+    lateAllStudentsCache = [];
     document.getElementById('appSection').classList.add('hidden');
     document.getElementById('loginSection').classList.remove('hidden');
 }
@@ -153,33 +166,77 @@ function enterApp() {
     document.getElementById('loginSection').classList.add('hidden');
     document.getElementById('appSection').classList.remove('hidden');
 
-    // Tampilkan info header
     document.getElementById('headerUserName').textContent = currentUser.full_name;
-    document.getElementById('headerUserRole').textContent = `${currentUser.role.replace('_', ' ')}${currentUser.class_name ? ' • ' + currentUser.class_name : ''}`;
+    document.getElementById('headerUserRole').textContent = `${currentUser.role.replace(/_/g, ' ')}${currentUser.class_name ? ' • ' + currentUser.class_name : ''}`;
     document.getElementById('headerActivePeriod').textContent = activePeriod
         ? `${activePeriod.name} (${activePeriod.semester})`
         : 'Belum ada periode';
 
-    // Atur hak akses menu Admin
-    const isAdmin = currentUser.role === 'ADMIN';
+    const role = currentUser.role;
+    const isAdmin = role === 'ADMIN';
+    const isKepsek = role === 'KEPALA_MADRASAH';
+    const isPiket = role === 'GURU_PIKET';
+
     document.querySelectorAll('.admin-only').forEach(el => {
         el.classList.toggle('hidden', !isAdmin);
     });
 
-    // Atur kelas default
+    const showNav = (id, show) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', !show);
+    };
+
     dailyClassId = currentUser.class_id || (allClasses[0]?.id ?? null);
     populateClassSelects();
 
-    // Set tanggal hari ini & bulan ini
     document.getElementById('dailyDateInput').value = dailyDate;
     const now = new Date();
     document.getElementById('recapMonthInput').value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-    switchTab('absensi');
+    if (isAdmin) {
+        showNav('nav-monitoring', true);
+        showNav('nav-absensi', true);
+        showNav('nav-kegiatan', true);
+        showNav('nav-terlambat', true);
+        showNav('nav-rekap', true);
+        showNav('nav-siswa', true);
+        showNav('nav-pengaturan', true);
+        switchTab('absensi');
+    } else if (isKepsek) {
+        showNav('nav-monitoring', true);
+        showNav('nav-absensi', false);
+        showNav('nav-kegiatan', false);
+        showNav('nav-terlambat', true);
+        showNav('nav-rekap', true);
+        showNav('nav-siswa', false);
+        showNav('nav-pengaturan', false);
+        const rc = document.getElementById('recapClassSelect');
+        if (rc) rc.disabled = false;
+        switchTab('monitoring');
+    } else if (isPiket) {
+        showNav('nav-monitoring', false);
+        showNav('nav-absensi', false);
+        showNav('nav-kegiatan', false);
+        showNav('nav-terlambat', true);
+        showNav('nav-rekap', false);
+        showNav('nav-siswa', false);
+        showNav('nav-pengaturan', false);
+        switchTab('terlambat');
+    } else {
+        // WALI_KELAS / SEKRETARIS
+        showNav('nav-monitoring', false);
+        showNav('nav-absensi', true);
+        showNav('nav-kegiatan', true);
+        showNav('nav-terlambat', false);
+        showNav('nav-rekap', true);
+        showNav('nav-siswa', false);
+        showNav('nav-pengaturan', false);
+        switchTab('absensi');
+    }
 }
 
 function populateClassSelects() {
-    const isAdmin = currentUser.role === 'ADMIN';
+    const canPickAllClasses = currentUser.role === 'ADMIN' || currentUser.role === 'KEPALA_MADRASAH' || currentUser.role === 'GURU_PIKET';
     const classOptions = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
 
     ['dailyClassSelect', 'routineClassSelect', 'recapClassSelect', 'studentFilterClass', 'studentFormClass', 'userFormClass'].forEach(id => {
@@ -188,17 +245,17 @@ function populateClassSelects() {
         if (id === 'studentFilterClass') {
             el.innerHTML = `<option value="ALL">Semua Kelas</option>${classOptions}`;
         } else if (id === 'userFormClass') {
-            el.innerHTML = `<option value="">-- Tidak terikat kelas (Admin) --</option>${classOptions}`;
+            el.innerHTML = `<option value="">-- Tidak terikat kelas --</option>${classOptions}`;
         } else {
             el.innerHTML = classOptions;
         }
 
-        if ((id === 'dailyClassSelect' || id === 'routineClassSelect' || id === 'recapClassSelect') && !isAdmin && currentUser.class_id) {
+        if ((id === 'dailyClassSelect' || id === 'routineClassSelect' || id === 'recapClassSelect') && !canPickAllClasses && currentUser.class_id) {
             el.value = currentUser.class_id;
             el.disabled = true;
         } else if ((id === 'dailyClassSelect' || id === 'routineClassSelect') && dailyClassId) {
             el.value = dailyClassId;
-            el.disabled = !isAdmin;
+            el.disabled = !canPickAllClasses;
         } else {
             el.disabled = false;
         }
@@ -206,10 +263,10 @@ function populateClassSelects() {
 }
 
 // =================================================================
-// NAVIGASI TAB (TERMASUK TAB KEGIATAN SIRAH)
+// NAVIGASI TAB
 // =================================================================
 function switchTab(tabName) {
-    ['absensi', 'kegiatan', 'rekap', 'siswa', 'pengaturan'].forEach(t => {
+    ['monitoring', 'absensi', 'kegiatan', 'terlambat', 'rekap', 'siswa', 'pengaturan'].forEach(t => {
         const view = document.getElementById(`view-${t}`);
         const navBtn = document.getElementById(`nav-${t}`);
         if (view) view.classList.toggle('hidden', t !== tabName);
@@ -220,13 +277,254 @@ function switchTab(tabName) {
         }
     });
 
+    if (tabName === 'monitoring') loadMonitoringDashboard();
     if (tabName === 'absensi') loadDailyAttendance();
     if (tabName === 'kegiatan') loadRoutineView();
+    if (tabName === 'terlambat') loadLatenessView();
     if (tabName === 'rekap') loadRecap();
     if (tabName === 'siswa') loadStudentsTable();
     if (tabName === 'pengaturan') {
         loadAdminSettings();
         loadAdminRoutines();
+    }
+}
+
+// =================================================================
+// TAB 0: DASHBOARD MONITORING KEPALA MADRASAH & ADMIN (READ-ONLY)
+// =================================================================
+async function loadMonitoringDashboard() {
+    const dateEl = document.getElementById('monDateInput');
+    if (!dateEl) return;
+    if (!dateEl.value) dateEl.value = getTodayISO();
+    const targetDate = dateEl.value;
+    if (!activePeriod) return;
+
+    try {
+        setLoading(true);
+        const [attRes, rouRes, lateRes] = await Promise.all([
+            db.from('attendance_records')
+                .select('class_id, status, recorded_by, updated_at')
+                .eq('period_id', activePeriod.id)
+                .eq('date', targetDate),
+            db.from('student_routine_logs')
+                .select('class_id, status, recorded_by')
+                .eq('period_id', activePeriod.id)
+                .eq('date', targetDate),
+            db.from('student_lateness')
+                .select('*, students(full_name, nisn), classes(name)')
+                .eq('period_id', activePeriod.id)
+                .eq('date', targetDate)
+                .order('created_at', { ascending: false })
+        ]);
+
+        const atts = attRes.data || [];
+        const rous = rouRes.data || [];
+        const lates = lateRes.data || [];
+
+        let tH = 0, tSI = 0, tA = 0;
+        atts.forEach(a => {
+            if (a.status === 'H') tH++;
+            else if (a.status === 'S' || a.status === 'I') tSI++;
+            else if (a.status === 'A') tA++;
+        });
+        document.getElementById('monTotalH').textContent = tH;
+        document.getElementById('monTotalSI').textContent = tSI;
+        document.getElementById('monTotalA').textContent = tA;
+        document.getElementById('monTotalLate').textContent = lates.length;
+
+        const classCardsEl = document.getElementById('monClassCards');
+        classCardsEl.innerHTML = allClasses.map(c => {
+            const cAtt = atts.filter(a => a.class_id === c.id);
+            const cRou = rous.filter(r => r.class_id === c.id);
+            const cH = cAtt.filter(a => a.status === 'H').length;
+            const cS = cAtt.filter(a => a.status === 'S').length;
+            const cI = cAtt.filter(a => a.status === 'I').length;
+            const cA = cAtt.filter(a => a.status === 'A').length;
+            const absDone = cAtt.length > 0;
+            const rouDone = cRou.length > 0;
+
+            return `
+            <div class="p-3 rounded-xl border ${absDone ? 'bg-emerald-50/50 border-emerald-200' : 'bg-slate-50 border-slate-200'} flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <div class="font-bold text-sm text-slate-800">${c.name}</div>
+                    <div class="text-[11px] mt-0.5 flex flex-wrap gap-2">
+                        <span class="${absDone ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}">
+                            Absensi: ${absDone ? `✅ Sudah (${cH}H/${cS}S/${cI}I/${cA}A)` : '⏳ Belum Diabsen'}
+                        </span>
+                        <span class="${rouDone ? 'text-teal-700 font-semibold' : 'text-slate-400'}">
+                            • Kegiatan: ${rouDone ? '✅ Sudah Lapor' : 'Belum'}
+                        </span>
+                    </div>
+                </div>
+            </div>`;
+        }).join('');
+
+        const monLateEl = document.getElementById('monLateList');
+        if (lates.length === 0) {
+            monLateEl.innerHTML = '<div class="text-xs text-slate-400 text-center py-4">Tidak ada siswa terlambat pada tanggal ini.</div>';
+        } else {
+            monLateEl.innerHTML = lates.map((l, i) => `
+                <div class="p-2.5 rounded-xl border border-amber-200 bg-amber-50/40 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold text-slate-800 truncate">${i + 1}. ${l.students?.full_name || '-'} (${l.classes?.name || '-'})</div>
+                        <div class="text-[11px] text-slate-600">${l.reason}${l.follow_up ? ' • ' + l.follow_up : ''}</div>
+                    </div>
+                    <span class="shrink-0 text-[11px] font-bold px-2 py-1 rounded-lg bg-amber-100 text-amber-800">${l.arrival_time || '-'}</span>
+                </div>
+            `).join('');
+        }
+    } catch (err) {
+        showToast('Gagal memuat dashboard monitoring: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+// =================================================================
+// TAB TERLAMBAT (GURU PIKET, ADMIN & READ-ONLY KEPALA MADRASAH)
+// =================================================================
+async function loadLatenessView() {
+    const dateEl = document.getElementById('lateDateInput');
+    const timeEl = document.getElementById('lateTimeInput');
+    const inputCard = document.getElementById('lateInputCard');
+    const classFilter = document.getElementById('lateClassFilter');
+    if (!dateEl) return;
+
+    if (!dateEl.value) dateEl.value = getTodayISO();
+    if (timeEl && !timeEl.value) {
+        const now = new Date();
+        timeEl.value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    }
+
+    const isReadOnly = currentUser?.role === 'KEPALA_MADRASAH';
+    if (inputCard) inputCard.classList.toggle('hidden', isReadOnly);
+
+    if (classFilter && classFilter.options.length === 0) {
+        classFilter.innerHTML = '<option value="ALL">Semua Kelas</option>' +
+            allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+    }
+
+    try {
+        setLoading(true);
+        if (lateAllStudentsCache.length === 0) {
+            const { data } = await db.from('students')
+                .select('id, nisn, full_name, gender, class_id, classes(name)')
+                .eq('status', 'AKTIF')
+                .order('full_name', { ascending: true });
+            lateAllStudentsCache = data || [];
+        }
+        renderLateStudentOptions();
+
+        const targetDate = dateEl.value;
+        const { data: lates, error } = await db.from('student_lateness')
+            .select('*, students(full_name, nisn), classes(name)')
+            .eq('period_id', activePeriod.id)
+            .eq('date', targetDate)
+            .order('created_at', { ascending: false });
+        if (error) throw error;
+
+        const listEl = document.getElementById('lateTodayList');
+        const countEl = document.getElementById('lateTodayCount');
+        const arr = lates || [];
+        if (countEl) countEl.textContent = `${arr.length} siswa`;
+
+        if (arr.length === 0) {
+            listEl.innerHTML = '<div class="text-xs text-slate-400 text-center py-6">Belum ada catatan keterlambatan pada tanggal ini.</div>';
+            return;
+        }
+
+        listEl.innerHTML = arr.map((l, idx) => `
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                    <div class="text-xs font-bold text-slate-800 truncate">${idx + 1}. ${l.students?.full_name || '-'} <span class="font-normal text-slate-500">(${l.classes?.name || '-'})</span></div>
+                    <div class="text-[11px] text-slate-600 mt-0.5">⏰ <strong>${l.arrival_time || '-'}</strong> • ${l.reason}</div>
+                    <div class="text-[10px] text-slate-500">${l.follow_up || ''}${l.note ? ' • ' + l.note : ''} • Dicatat: ${l.recorded_by}</div>
+                </div>
+                ${!isReadOnly ? `
+                    <button type="button" onclick="deleteLatenessRecord('${l.id}')"
+                        class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-[10px] font-bold hover:bg-rose-200">
+                        Hapus
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    } catch (err) {
+        showToast('Gagal memuat keterlambatan: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+function renderLateStudentOptions() {
+    const classId = document.getElementById('lateClassFilter')?.value || 'ALL';
+    const kw = (document.getElementById('lateSearchInput')?.value || '').trim().toLowerCase();
+    const sel = document.getElementById('lateStudentSelect');
+    if (!sel) return;
+
+    const filtered = lateAllStudentsCache.filter(s => {
+        const matchClass = classId === 'ALL' || s.class_id === classId;
+        const matchKw = !kw || s.full_name.toLowerCase().includes(kw) || (s.nisn || '').includes(kw);
+        return matchClass && matchKw;
+    });
+
+    sel.innerHTML = `<option value="">-- Pilih Siswa (${filtered.length} ditemukan) --</option>` +
+        filtered.map(s => `<option value="${s.id}" data-class="${s.class_id}">${s.full_name} — ${s.classes?.name || '-'}</option>`).join('');
+}
+
+async function saveLatenessRecord(e) {
+    e.preventDefault();
+    const sel = document.getElementById('lateStudentSelect');
+    const studentId = sel.value;
+    const classId = sel.selectedOptions[0]?.dataset?.class;
+    const date = document.getElementById('lateDateInput').value || getTodayISO();
+    const arrival_time = document.getElementById('lateTimeInput').value;
+    const reason = document.getElementById('lateReasonSelect').value;
+    const follow_up = document.getElementById('lateFollowUpSelect').value;
+    const note = document.getElementById('lateNoteInput').value.trim() || null;
+
+    if (!studentId || !classId || !activePeriod) {
+        showToast('Pilih siswa terlebih dahulu!', 'warning');
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const { error } = await db.from('student_lateness').insert({
+            period_id: activePeriod.id,
+            class_id: classId,
+            student_id: studentId,
+            date,
+            arrival_time,
+            reason,
+            follow_up,
+            note,
+            recorded_by: currentUser.full_name
+        });
+        if (error) throw error;
+
+        document.getElementById('lateNoteInput').value = '';
+        document.getElementById('lateSearchInput').value = '';
+        showToast('Catatan keterlambatan berhasil disimpan!');
+        await loadLatenessView();
+    } catch (err) {
+        showToast('Gagal menyimpan keterlambatan: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function deleteLatenessRecord(id) {
+    if (!confirm('Hapus catatan keterlambatan ini?')) return;
+    try {
+        setLoading(true);
+        const { error } = await db.from('student_lateness').delete().eq('id', id);
+        if (error) throw error;
+        showToast('Catatan keterlambatan dihapus.');
+        await loadLatenessView();
+    } catch (err) {
+        showToast('Gagal menghapus: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
     }
 }
 
@@ -280,14 +578,12 @@ async function loadDailyAttendance() {
             alreadySavedInfo = { by: r.recorded_by, at: r.updated_at };
         });
 
-        // DEFAULT HADIR untuk siswa yang belum tersimpan
         dailyStudents.forEach(s => {
             if (!dailyAttendanceMap[s.id]) {
                 dailyAttendanceMap[s.id] = { status: 'H', note: '' };
             }
         });
 
-        // Status Banner Hari Libur / Sudah Diabsen
         const holidayBanner = document.getElementById('holidayBanner');
         const btnHoliday = document.getElementById('btnToggleHoliday');
         const savedBadge = document.getElementById('alreadySavedBadge');
@@ -451,18 +747,61 @@ async function toggleHoliday() {
 }
 
 // =================================================================
-// FITUR 2: REKAP BULANAN, SEMESTER & EXPORT EXCEL (.XLSX)
+// FITUR 2: REKAPITULASI (ABSENSI, KEGIATAN & TERLAMBAT) + EXCEL
 // =================================================================
-let currentRecapMatrixData = null;
+async function switchRecapType(type) {
+    currentRecapType = type;
+    const btnAbs = document.getElementById('btnRecapTypeAbsensi');
+    const btnKeg = document.getElementById('btnRecapTypeKegiatan');
+    const btnTer = document.getElementById('btnRecapTypeTerlambat');
+    const actWrap = document.getElementById('recapActivityWrap');
+
+    const activeCls = 'py-2 rounded-lg text-[11px] font-bold bg-white text-emerald-700 shadow-sm transition';
+    const idleCls = 'py-2 rounded-lg text-[11px] font-semibold text-slate-500 transition';
+
+    if (btnAbs) btnAbs.className = type === 'absensi' ? activeCls : idleCls;
+    if (btnKeg) btnKeg.className = type === 'kegiatan' ? activeCls : idleCls;
+    if (btnTer) btnTer.className = type === 'terlambat' ? activeCls : idleCls;
+
+    if (actWrap) actWrap.classList.toggle('hidden', type !== 'kegiatan');
+    if (type === 'kegiatan') await populateRecapActivities();
+
+    loadRecap();
+}
+
+async function populateRecapActivities() {
+    const sel = document.getElementById('recapActivitySelect');
+    if (!sel) return;
+    const { data } = await db
+        .from('routine_activities')
+        .select('*')
+        .eq('is_active', true)
+        .order('urutan', { ascending: true });
+
+    const prev = sel.value;
+    sel.innerHTML = (data || []).map(a =>
+        `<option value="${a.id}">${a.nama_kegiatan}</option>`
+    ).join('') || `<option value="">Belum ada kegiatan</option>`;
+    if (prev && data?.some(a => a.id === prev)) sel.value = prev;
+}
 
 async function loadRecap() {
-    const mode = document.getElementById('recapModeSelect').value; // 'monthly' | 'semester'
+    const mode = document.getElementById('recapModeSelect').value;
     const classId = document.getElementById('recapClassSelect').value;
     const monthWrap = document.getElementById('recapMonthWrap');
-    monthWrap.classList.toggle('hidden', mode === 'semester');
-
+    if (monthWrap) monthWrap.classList.toggle('hidden', mode === 'semester');
     if (!activePeriod || !classId) return;
 
+    if (currentRecapType === 'absensi') {
+        await loadRecapAbsensi(mode, classId);
+    } else if (currentRecapType === 'kegiatan') {
+        await loadRecapKegiatan(mode, classId);
+    } else {
+        await loadRecapTerlambat(mode, classId);
+    }
+}
+
+async function loadRecapAbsensi(mode, classId) {
     try {
         setLoading(true);
         const studentsRes = await db.from('students')
@@ -503,8 +842,7 @@ async function loadRecap() {
                 attMap[`${r.student_id}_${r.date}`] = r.status;
             });
 
-            // Simpan untuk Export Excel
-            currentRecapMatrixData = { mode: 'monthly', year, month, daysInMonth, students, attMap, holidaySet };
+            currentRecapMatrixData = { type: 'absensi', mode: 'monthly', year, month, daysInMonth, students, attMap, holidaySet };
 
             let html = `<table class="min-w-full text-xs border-collapse">
                 <thead class="bg-emerald-700 text-white sticky top-0">
@@ -535,19 +873,12 @@ async function loadRecap() {
                     const isHol = holidaySet.has(iso) || isSunday(year, month, d);
                     const st = attMap[`${s.id}_${iso}`];
 
-                    if (isHol) {
-                        html += `<td class="border p-1 text-center bg-slate-200 text-slate-400">L</td>`;
-                    } else if (st === 'H') {
-                        H++; html += `<td class="border p-1 text-center bg-emerald-100 text-emerald-800 font-bold">H</td>`;
-                    } else if (st === 'S') {
-                        S++; html += `<td class="border p-1 text-center bg-amber-100 text-amber-800 font-bold">S</td>`;
-                    } else if (st === 'I') {
-                        I++; html += `<td class="border p-1 text-center bg-sky-100 text-sky-800 font-bold">I</td>`;
-                    } else if (st === 'A') {
-                        A++; html += `<td class="border p-1 text-center bg-rose-100 text-rose-800 font-bold">A</td>`;
-                    } else {
-                        html += `<td class="border p-1 text-center text-slate-300">-</td>`;
-                    }
+                    if (isHol) html += `<td class="border p-1 text-center bg-slate-200 text-slate-400">L</td>`;
+                    else if (st === 'H') { H++; html += `<td class="border p-1 text-center bg-emerald-100 text-emerald-800 font-bold">H</td>`; }
+                    else if (st === 'S') { S++; html += `<td class="border p-1 text-center bg-amber-100 text-amber-800 font-bold">S</td>`; }
+                    else if (st === 'I') { I++; html += `<td class="border p-1 text-center bg-sky-100 text-sky-800 font-bold">I</td>`; }
+                    else if (st === 'A') { A++; html += `<td class="border p-1 text-center bg-rose-100 text-rose-800 font-bold">A</td>`; }
+                    else html += `<td class="border p-1 text-center text-slate-300">-</td>`;
                 }
                 const total = H + S + I + A;
                 const pct = total > 0 ? Math.round((H / total) * 100) : 100;
@@ -559,9 +890,7 @@ async function loadRecap() {
             });
             html += `</tbody></table>`;
             container.innerHTML = html;
-
         } else {
-            // REKAP 1 SEMESTER PENUH
             const attRes = await db.from('attendance_records')
                 .select('student_id, status')
                 .eq('period_id', activePeriod.id)
@@ -572,7 +901,7 @@ async function loadRecap() {
                 if (counts[r.student_id]) counts[r.student_id][r.status]++;
             });
 
-            currentRecapMatrixData = { mode: 'semester', students, counts };
+            currentRecapMatrixData = { type: 'absensi', mode: 'semester', students, counts };
 
             let html = `<table class="min-w-full text-xs border-collapse">
                 <thead class="bg-emerald-700 text-white">
@@ -608,7 +937,241 @@ async function loadRecap() {
             container.innerHTML = html;
         }
     } catch (err) {
-        showToast('Gagal memuat rekap: ' + err.message, 'error');
+        showToast('Gagal memuat rekap absensi: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function loadRecapKegiatan(mode, classId) {
+    const actSel = document.getElementById('recapActivitySelect');
+    const activityId = actSel?.value;
+    const activityName = actSel?.selectedOptions[0]?.text || 'Kegiatan';
+    const container = document.getElementById('recapTableContainer');
+
+    if (!activityId) {
+        container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Pilih kegiatan terlebih dahulu.</div>`;
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const studentsRes = await db.from('students')
+            .select('*')
+            .eq('class_id', classId)
+            .eq('status', 'AKTIF')
+            .order('full_name', { ascending: true });
+        const students = studentsRes.data || [];
+
+        if (students.length === 0) {
+            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Belum ada siswa di kelas ini.</div>`;
+            return;
+        }
+
+        if (mode === 'monthly') {
+            const monthVal = document.getElementById('recapMonthInput').value;
+            const [year, month] = monthVal.split('-').map(Number);
+            const daysInMonth = getMonthDays(year, month);
+            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+
+            const [logRes, holRes] = await Promise.all([
+                db.from('student_routine_logs').select('*')
+                    .eq('period_id', activePeriod.id)
+                    .eq('class_id', classId)
+                    .eq('activity_id', activityId)
+                    .gte('date', startDate)
+                    .lte('date', endDate),
+                db.from('holidays').select('*')
+                    .eq('period_id', activePeriod.id)
+                    .gte('date', startDate)
+                    .lte('date', endDate)
+            ]);
+
+            const holidaySet = new Set((holRes.data || []).map(h => h.date));
+            const logMap = {};
+            (logRes.data || []).forEach(r => {
+                logMap[`${r.student_id}_${r.date}`] = r.status;
+            });
+
+            currentRecapMatrixData = { type: 'kegiatan', activityName, mode: 'monthly', year, month, daysInMonth, students, attMap: logMap, holidaySet };
+
+            let html = `<table class="min-w-full text-xs border-collapse">
+                <thead class="bg-emerald-700 text-white sticky top-0">
+                    <tr>
+                        <th class="border border-emerald-600 p-1.5 sticky left-0 bg-emerald-700 z-10">No</th>
+                        <th class="border border-emerald-600 p-1.5 text-left min-w-[90px]">NISN</th>
+                        <th class="border border-emerald-600 p-1.5 text-left min-w-[160px] sticky left-7 bg-emerald-700 z-10">Nama Siswa</th>
+                        <th class="border border-emerald-600 p-1.5">L/P</th>`;
+            for (let d = 1; d <= daysInMonth; d++) {
+                html += `<th class="border border-emerald-600 p-1 w-6 text-center">${d}</th>`;
+            }
+            html += `<th class="border border-emerald-600 p-1 bg-emerald-800">H</th>
+                     <th class="border border-emerald-600 p-1 bg-rose-700">T</th>
+                     <th class="border border-emerald-600 p-1 bg-amber-600">I</th>
+                     <th class="border border-emerald-600 p-1 bg-slate-800">%</th></tr></thead><tbody>`;
+
+            students.forEach((s, idx) => {
+                let H = 0, T = 0, I = 0;
+                html += `<tr class="hover:bg-slate-50">
+                    <td class="border p-1 text-center sticky left-0 bg-white">${idx + 1}</td>
+                    <td class="border p-1 font-mono text-[11px]">${s.nisn}</td>
+                    <td class="border p-1 font-medium whitespace-nowrap sticky left-7 bg-white">${s.full_name}</td>
+                    <td class="border p-1 text-center">${s.gender}</td>`;
+
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const isHol = holidaySet.has(iso) || isSunday(year, month, d);
+                    const st = logMap[`${s.id}_${iso}`];
+
+                    if (isHol) html += `<td class="border p-1 text-center bg-slate-200 text-slate-400">L</td>`;
+                    else if (st === 'H') { H++; html += `<td class="border p-1 text-center bg-emerald-100 text-emerald-800 font-bold">H</td>`; }
+                    else if (st === 'T') { T++; html += `<td class="border p-1 text-center bg-rose-100 text-rose-800 font-bold">T</td>`; }
+                    else if (st === 'I') { I++; html += `<td class="border p-1 text-center bg-amber-100 text-amber-800 font-bold">I</td>`; }
+                    else html += `<td class="border p-1 text-center text-slate-300">-</td>`;
+                }
+                const total = H + T + I;
+                const pct = total > 0 ? Math.round((H / total) * 100) : 100;
+                html += `<td class="border p-1 text-center font-bold text-emerald-700">${H}</td>
+                         <td class="border p-1 text-center font-bold text-rose-700">${T}</td>
+                         <td class="border p-1 text-center font-bold text-amber-700">${I}</td>
+                         <td class="border p-1 text-center font-bold">${pct}%</td></tr>`;
+            });
+            html += `</tbody></table>`;
+            container.innerHTML = html;
+        } else {
+            const logRes = await db.from('student_routine_logs')
+                .select('student_id, status')
+                .eq('period_id', activePeriod.id)
+                .eq('class_id', classId)
+                .eq('activity_id', activityId);
+
+            const counts = {};
+            students.forEach(s => counts[s.id] = { H: 0, T: 0, I: 0 });
+            (logRes.data || []).forEach(r => {
+                if (counts[r.student_id]) counts[r.student_id][r.status]++;
+            });
+
+            currentRecapMatrixData = { type: 'kegiatan', activityName, mode: 'semester', students, counts };
+
+            let html = `<table class="min-w-full text-xs border-collapse">
+                <thead class="bg-emerald-700 text-white">
+                    <tr>
+                        <th class="border p-2">No</th>
+                        <th class="border p-2 text-left">NISN</th>
+                        <th class="border p-2 text-left">Nama Siswa</th>
+                        <th class="border p-2">L/P</th>
+                        <th class="border p-2 bg-emerald-800">Ikut (H)</th>
+                        <th class="border p-2 bg-rose-700">Tidak (T)</th>
+                        <th class="border p-2 bg-amber-600">Izin/Sakit (I)</th>
+                        <th class="border p-2 bg-slate-800">Persentase</th>
+                    </tr>
+                </thead><tbody>`;
+            students.forEach((s, idx) => {
+                const c = counts[s.id];
+                const tot = c.H + c.T + c.I;
+                const pct = tot > 0 ? Math.round((c.H / tot) * 100) : 100;
+                html += `<tr class="hover:bg-slate-50">
+                    <td class="border p-2 text-center">${idx + 1}</td>
+                    <td class="border p-2 font-mono">${s.nisn}</td>
+                    <td class="border p-2 font-medium">${s.full_name}</td>
+                    <td class="border p-2 text-center">${s.gender}</td>
+                    <td class="border p-2 text-center font-bold text-emerald-700">${c.H}</td>
+                    <td class="border p-2 text-center font-bold text-rose-700">${c.T}</td>
+                    <td class="border p-2 text-center font-bold text-amber-700">${c.I}</td>
+                    <td class="border p-2 text-center font-bold">${pct}%</td>
+                </tr>`;
+            });
+            html += `</tbody></table>`;
+            container.innerHTML = html;
+        }
+    } catch (err) {
+        showToast('Gagal memuat rekap kegiatan: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function loadRecapTerlambat(mode, classId) {
+    try {
+        setLoading(true);
+        let q = db.from('student_lateness')
+            .select('*, students(full_name, nisn, gender)')
+            .eq('period_id', activePeriod.id)
+            .eq('class_id', classId);
+
+        let periodLabel = `Semester ${activePeriod.semester} ${activePeriod.name}`;
+        if (mode === 'monthly') {
+            const monthVal = document.getElementById('recapMonthInput').value;
+            const [year, month] = monthVal.split('-').map(Number);
+            const daysInMonth = getMonthDays(year, month);
+            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+            q = q.gte('date', startDate).lte('date', endDate);
+            periodLabel = `Bulan ${month}/${year}`;
+        }
+
+        const { data, error } = await q.order('date', { ascending: false });
+        if (error) throw error;
+
+        const grouped = {};
+        (data || []).forEach(r => {
+            if (!grouped[r.student_id]) {
+                grouped[r.student_id] = {
+                    nisn: r.students?.nisn || '-',
+                    full_name: r.students?.full_name || '-',
+                    gender: r.students?.gender || '-',
+                    count: 0,
+                    dates: []
+                };
+            }
+            grouped[r.student_id].count++;
+            grouped[r.student_id].dates.push(`${r.date} (${r.arrival_time || '-'})`);
+        });
+
+        const list = Object.values(grouped).sort((a, b) => b.count - a.count);
+        currentRecapMatrixData = { type: 'terlambat', mode, periodLabel, list };
+
+        const container = document.getElementById('recapTableContainer');
+        if (list.length === 0) {
+            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Tidak ada data keterlambatan pada periode ini.</div>`;
+            return;
+        }
+
+        container.innerHTML = `
+        <table class="min-w-full text-xs border-collapse">
+            <thead class="bg-amber-600 text-white">
+                <tr>
+                    <th class="border p-2">No</th>
+                    <th class="border p-2 text-left">NISN</th>
+                    <th class="border p-2 text-left">Nama Siswa</th>
+                    <th class="border p-2">L/P</th>
+                    <th class="border p-2">Jml Telat</th>
+                    <th class="border p-2 text-left">Status Pembinaan</th>
+                    <th class="border p-2 text-left">Riwayat Tanggal</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${list.map((s, idx) => {
+                    const badge = s.count >= 5
+                        ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">Kritis (Panggil Ortu)</span>'
+                        : s.count >= 3
+                            ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">Perhatian (Pembinaan)</span>'
+                            : '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">Normal</span>';
+                    return `<tr class="hover:bg-slate-50">
+                        <td class="border p-2 text-center">${idx + 1}</td>
+                        <td class="border p-2 font-mono">${s.nisn}</td>
+                        <td class="border p-2 font-medium">${s.full_name}</td>
+                        <td class="border p-2 text-center">${s.gender}</td>
+                        <td class="border p-2 text-center font-bold">${s.count}x</td>
+                        <td class="border p-2">${badge}</td>
+                        <td class="border p-2 text-[11px] text-slate-600">${s.dates.join(', ')}</td>
+                    </tr>`;
+                }).join('')}
+            </tbody>
+        </table>`;
+    } catch (err) {
+        showToast('Gagal memuat rekap terlambat: ' + err.message, 'error');
     } finally {
         setLoading(false);
     }
@@ -622,49 +1185,98 @@ function exportRecapToExcel() {
     const clsName = document.getElementById('recapClassSelect').selectedOptions[0]?.text || 'Kelas';
     const d = currentRecapMatrixData;
     const rows = [];
+    let fileName = `Rekap_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`;
+    let sheetName = 'Rekap';
 
-    if (d.mode === 'monthly') {
-        const header = ['No', 'NISN', 'Nama Siswa', 'L/P'];
-        for (let i = 1; i <= d.daysInMonth; i++) header.push(String(i));
-        header.push('H', 'S', 'I', 'A', 'Persentase (%)');
-        rows.push([`REKAP ABSENSI ${SCHOOL_NAME} - ${clsName} (${d.month}/${d.year})`]);
-        rows.push(header);
-
-        d.students.forEach((s, idx) => {
-            let H = 0, S = 0, I = 0, A = 0;
-            const row = [idx + 1, s.nisn, s.full_name, s.gender];
-            for (let i = 1; i <= d.daysInMonth; i++) {
-                const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
-                if (d.holidaySet.has(iso) || isSunday(d.year, d.month, i)) {
-                    row.push('L');
-                } else {
-                    const st = d.attMap[`${s.id}_${iso}`] || '';
-                    if (st === 'H') H++;
-                    if (st === 'S') S++;
-                    if (st === 'I') I++;
-                    if (st === 'A') A++;
-                    row.push(st);
+    if (d.type === 'absensi') {
+        sheetName = 'Rekap Absensi';
+        fileName = `Rekap_Absensi_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`;
+        if (d.mode === 'monthly') {
+            const header = ['No', 'NISN', 'Nama Siswa', 'L/P'];
+            for (let i = 1; i <= d.daysInMonth; i++) header.push(String(i));
+            header.push('H', 'S', 'I', 'A', 'Persentase (%)');
+            rows.push([`REKAP ABSENSI ${SCHOOL_NAME} - ${clsName} (${d.month}/${d.year})`]);
+            rows.push(header);
+            d.students.forEach((s, idx) => {
+                let H = 0, S = 0, I = 0, A = 0;
+                const row = [idx + 1, s.nisn, s.full_name, s.gender];
+                for (let i = 1; i <= d.daysInMonth; i++) {
+                    const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
+                    if (d.holidaySet.has(iso) || isSunday(d.year, d.month, i)) row.push('L');
+                    else {
+                        const st = d.attMap[`${s.id}_${iso}`] || '';
+                        if (st === 'H') H++;
+                        if (st === 'S') S++;
+                        if (st === 'I') I++;
+                        if (st === 'A') A++;
+                        row.push(st);
+                    }
                 }
-            }
-            const tot = H + S + I + A;
-            row.push(H, S, I, A, tot > 0 ? Math.round((H / tot) * 100) : 100);
-            rows.push(row);
-        });
+                const tot = H + S + I + A;
+                row.push(H, S, I, A, tot > 0 ? Math.round((H / tot) * 100) : 100);
+                rows.push(row);
+            });
+        } else {
+            rows.push([`REKAP ABSENSI SEMESTER ${activePeriod?.semester || ''} ${activePeriod?.name || ''} - ${SCHOOL_NAME} - ${clsName}`]);
+            rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'H', 'S', 'I', 'A', 'Persentase (%)']);
+            d.students.forEach((s, idx) => {
+                const c = d.counts[s.id];
+                const tot = c.H + c.S + c.I + c.A;
+                rows.push([idx + 1, s.nisn, s.full_name, s.gender, c.H, c.S, c.I, c.A, tot > 0 ? Math.round((c.H / tot) * 100) : 100]);
+            });
+        }
+    } else if (d.type === 'kegiatan') {
+        const safeAct = d.activityName.replace(/[^a-zA-Z0-9]/g, '_');
+        sheetName = 'Rekap Kegiatan';
+        fileName = `Rekap_${safeAct}_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`;
+        if (d.mode === 'monthly') {
+            const header = ['No', 'NISN', 'Nama Siswa', 'L/P'];
+            for (let i = 1; i <= d.daysInMonth; i++) header.push(String(i));
+            header.push('H (Ikut)', 'T (Tidak)', 'I (Izin)', 'Persentase (%)');
+            rows.push([`REKAP KEGIATAN "${d.activityName.toUpperCase()}" - ${SCHOOL_NAME} - ${clsName} (${d.month}/${d.year})`]);
+            rows.push(header);
+            d.students.forEach((s, idx) => {
+                let H = 0, T = 0, I = 0;
+                const row = [idx + 1, s.nisn, s.full_name, s.gender];
+                for (let i = 1; i <= d.daysInMonth; i++) {
+                    const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
+                    if (d.holidaySet.has(iso) || isSunday(d.year, d.month, i)) row.push('L');
+                    else {
+                        const st = d.attMap[`${s.id}_${iso}`] || '';
+                        if (st === 'H') H++;
+                        if (st === 'T') T++;
+                        if (st === 'I') I++;
+                        row.push(st);
+                    }
+                }
+                const tot = H + T + I;
+                row.push(H, T, I, tot > 0 ? Math.round((H / tot) * 100) : 100);
+                rows.push(row);
+            });
+        } else {
+            rows.push([`REKAP KEGIATAN "${d.activityName.toUpperCase()}" SEMESTER ${activePeriod?.semester || ''} ${activePeriod?.name || ''} - ${SCHOOL_NAME} - ${clsName}`]);
+            rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'H (Ikut)', 'T (Tidak)', 'I (Izin)', 'Persentase (%)']);
+            d.students.forEach((s, idx) => {
+                const c = d.counts[s.id];
+                const tot = c.H + c.T + c.I;
+                rows.push([idx + 1, s.nisn, s.full_name, s.gender, c.H, c.T, c.I, tot > 0 ? Math.round((c.H / tot) * 100) : 100]);
+            });
+        }
     } else {
-        rows.push([`REKAP ABSENSI SEMESTER ${activePeriod?.semester || ''} ${activePeriod?.name || ''} - ${SCHOOL_NAME} - ${clsName}`]);
-        rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'H', 'S', 'I', 'A', 'Persentase (%)']);
-        d.students.forEach((s, idx) => {
-            const c = d.counts[s.id];
-            const tot = c.H + c.S + c.I + c.A;
-            rows.push([idx + 1, s.nisn, s.full_name, s.gender, c.H, c.S, c.I, c.A, tot > 0 ? Math.round((c.H / tot) * 100) : 100]);
+        sheetName = 'Rekap Keterlambatan';
+        fileName = `Rekap_Keterlambatan_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`;
+        rows.push([`REKAP KETERLAMBATAN SISWA - ${SCHOOL_NAME} - ${clsName} (${d.periodLabel})`]);
+        rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'Jumlah Terlambat', 'Riwayat Tanggal & Jam']);
+        d.list.forEach((s, idx) => {
+            rows.push([idx + 1, s.nisn, s.full_name, s.gender, s.count, s.dates.join(', ')]);
         });
     }
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Rekap Absensi');
-    XLSX.writeFile(wb, `Rekap_Absensi_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`);
-    showToast('File Excel berhasil diunduh!');
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    XLSX.writeFile(wb, fileName);
+    showToast(`File ${sheetName} berhasil diunduh!`);
 }
 
 // =================================================================
@@ -746,6 +1358,7 @@ async function saveStudentForm(e) {
             : await db.from('students').insert(payload);
         if (error) throw error;
         showToast('Data siswa berhasil disimpan!');
+        lateAllStudentsCache = []; // reset cache keterlambatan
         closeStudentModal();
         loadStudentsTable();
     } catch (err) {
@@ -755,7 +1368,6 @@ async function saveStudentForm(e) {
     }
 }
 
-// LANGKAH 1: Download Template Excel (.xlsx)
 function downloadExcelTemplate() {
     const wsData = [
         ['NISN', 'NAMA_LENGKAP', 'L_P', 'KELAS', 'STATUS'],
@@ -770,7 +1382,6 @@ function downloadExcelTemplate() {
     showToast('Template Excel berhasil diunduh!');
 }
 
-// LANGKAH 3: Upload & Preview Excel
 function handleExcelUpload(event) {
     const file = event.target.files[0];
     if (!file) return;
@@ -850,6 +1461,7 @@ async function saveExcelStudentsBulk() {
         const { error } = await db.from('students').upsert(payload, { onConflict: 'nisn' });
         if (error) throw error;
         showToast(`${payload.length} siswa berhasil diimport ke database!`);
+        lateAllStudentsCache = [];
         document.getElementById('excelPreviewBox').classList.add('hidden');
         document.getElementById('excelFileInput').value = '';
         parsedExcelStudents = [];
@@ -867,7 +1479,7 @@ async function saveExcelStudentsBulk() {
 async function loadAdminSettings() {
     await loadInitialMeta();
 
-    const periodsContainer = document.getElementById('academicYearsList') || document.getElementById('periodsList');
+    const periodsContainer = document.getElementById('academicYearsList');
     if (periodsContainer) {
         periodsContainer.innerHTML = allPeriods.map(p => `
             <div class="flex items-center justify-between p-2.5 rounded-lg border ${p.is_active ? 'bg-emerald-50 border-emerald-300' : 'bg-white'}">
@@ -880,7 +1492,7 @@ async function loadAdminSettings() {
         `).join('');
     }
 
-    const usersContainer = document.getElementById('adminUsersList') || document.getElementById('usersListBody');
+    const usersContainer = document.getElementById('adminUsersList');
     if (usersContainer) {
         usersContainer.innerHTML = allUsersList.map(u => `
             <div class="flex items-center justify-between p-2.5 rounded-lg border bg-slate-50 text-xs">
@@ -890,26 +1502,6 @@ async function loadAdminSettings() {
                 </div>
             </div>
         `).join('');
-    }
-}
-
-async function addNewPeriod(e) {
-    e.preventDefault();
-    const name = document.getElementById('newPeriodName').value.trim();
-    const semester = document.getElementById('newPeriodSemester').value;
-    if (!name) return;
-
-    try {
-        setLoading(true);
-        const { error } = await db.from('academic_periods').insert({ name, semester, is_active: false });
-        if (error) throw error;
-        document.getElementById('newPeriodName').value = '';
-        showToast('Tahun ajaran baru berhasil ditambahkan!');
-        loadAdminSettings();
-    } catch (err) {
-        showToast('Gagal menambah periode: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
     }
 }
 
@@ -929,40 +1521,6 @@ async function activatePeriod(periodId) {
     }
 }
 
-async function addOrUpdateUser(e) {
-    e.preventDefault();
-    const full_name = document.getElementById('userFormName').value.trim();
-    const role = document.getElementById('userFormRole').value;
-    const class_id = document.getElementById('userFormClass').value || null;
-    const pin = document.getElementById('userFormPin').value.trim();
-
-    if (!full_name || pin.length < 4) {
-        showToast('Nama wajib diisi & PIN minimal 4 digit!', 'warning');
-        return;
-    }
-
-    try {
-        setLoading(true);
-        const { error } = await db.rpc('upsert_user_account', {
-            p_id: null,
-            p_full_name: full_name,
-            p_role: role,
-            p_class_id: role === 'ADMIN' ? null : class_id,
-            p_pin: pin
-        });
-        if (error) throw error;
-        document.getElementById('userFormName').value = '';
-        document.getElementById('userFormPin').value = '';
-        showToast('Akun petugas berhasil ditambahkan!');
-        loadAdminSettings();
-    } catch (err) {
-        showToast('Gagal menyimpan akun: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-}
-
-// END-OF-YEAR WIZARD (Naik Kelas & Tamat)
 async function openPromotionWizard() {
     try {
         setLoading(true);
@@ -1016,17 +1574,12 @@ async function executePromotion() {
 
     try {
         setLoading(true);
-        if (ids9.length > 0) {
-            await db.from('students').update({ status: 'TAMAT', graduated_year: gradYear }).in('id', ids9);
-        }
-        if (ids8.length > 0 && class9Id) {
-            await db.from('students').update({ class_id: class9Id }).in('id', ids8);
-        }
-        if (ids7.length > 0 && class8Id) {
-            await db.from('students').update({ class_id: class8Id }).in('id', ids7);
-        }
+        if (ids9.length > 0) await db.from('students').update({ status: 'TAMAT', graduated_year: gradYear }).in('id', ids9);
+        if (ids8.length > 0 && class9Id) await db.from('students').update({ class_id: class9Id }).in('id', ids8);
+        if (ids7.length > 0 && class8Id) await db.from('students').update({ class_id: class8Id }).in('id', ids7);
 
         showToast(`Berhasil! Tamat: ${ids9.length}, Naik Kls 9: ${ids8.length}, Naik Kls 8: ${ids7.length}.`);
+        lateAllStudentsCache = [];
         closePromotionModal();
         loadStudentsTable();
     } catch (err) {
@@ -1039,8 +1592,6 @@ async function executePromotion() {
 // =================================================================
 // MODUL SIRAH: RUTINITAS PER SISWA & KELOLA KEGIATAN (ADMIN)
 // =================================================================
-
-// --- A. KELOLA KEGIATAN DINAMIS (KHUSUS ADMIN) ---
 async function loadAdminRoutines() {
     const container = document.getElementById('adminRoutineList');
     if (!container) return;
@@ -1133,7 +1684,6 @@ async function deleteRoutineActivity(id) {
     }
 }
 
-// --- B. LAPORAN KEGIATAN PER SISWA (SEKRETARIS / WALI_KELAS / ADMIN) ---
 async function loadRoutineView() {
     const dateEl = document.getElementById('routineDateInput');
     const classEl = document.getElementById('routineClassSelect');
@@ -1154,7 +1704,6 @@ async function loadRoutineView() {
 
     try {
         setLoading(true);
-        // 1. Muat kegiatan aktif
         const { data: activities, error: actErr } = await db
             .from('routine_activities')
             .select('*')
@@ -1179,7 +1728,6 @@ async function loadRoutineView() {
             return;
         }
 
-        // 2. Ambil daftar siswa & log yang sudah tersimpan
         const [studentsRes, logsRes] = await Promise.all([
             db.from('students')
                 .select('id, nisn, full_name, gender')
@@ -1313,725 +1861,3 @@ async function saveRoutineReport() {
         setLoading(false);
     }
 }
-// =================================================================
-// FITUR TAMBAHAN: REKAP KEGIATAN RUTINITAS (PER SISWA + EXPORT EXCEL)
-// =================================================================
-let currentRecapType = 'absensi'; // 'absensi' | 'kegiatan'
-
-async function switchRecapType(type) {
-    currentRecapType = type;
-    const btnAbs = document.getElementById('btnRecapTypeAbsensi');
-    const btnKeg = document.getElementById('btnRecapTypeKegiatan');
-    const actWrap = document.getElementById('recapActivityWrap');
-
-    if (type === 'absensi') {
-        btnAbs.className = 'py-2 rounded-lg text-xs font-bold bg-white text-emerald-700 shadow-sm transition';
-        btnKeg.className = 'py-2 rounded-lg text-xs font-semibold text-slate-500 transition';
-        actWrap.classList.add('hidden');
-    } else {
-        btnKeg.className = 'py-2 rounded-lg text-xs font-bold bg-white text-emerald-700 shadow-sm transition';
-        btnAbs.className = 'py-2 rounded-lg text-xs font-semibold text-slate-500 transition';
-        actWrap.classList.remove('hidden');
-        await populateRecapActivities();
-    }
-    loadRecap();
-}
-
-async function populateRecapActivities() {
-    const sel = document.getElementById('recapActivitySelect');
-    if (!sel) return;
-    const { data } = await db
-        .from('routine_activities')
-        .select('*')
-        .eq('is_active', true)
-        .order('urutan', { ascending: true });
-
-    const prev = sel.value;
-    sel.innerHTML = (data || []).map(a =>
-        `<option value="${a.id}">${a.nama_kegiatan}</option>`
-    ).join('') || `<option value="">Belum ada kegiatan</option>`;
-    if (prev && data?.some(a => a.id === prev)) sel.value = prev;
-}
-
-// Override loadRecap agar mendukung Absensi & Kegiatan sekaligus
-const _origLoadRecap = loadRecap;
-loadRecap = async function () {
-    if (currentRecapType === 'absensi') {
-        return _origLoadRecap();
-    }
-
-    const mode = document.getElementById('recapModeSelect').value;
-    const classId = document.getElementById('recapClassSelect').value;
-    const actSel = document.getElementById('recapActivitySelect');
-    const activityId = actSel?.value;
-    const activityName = actSel?.selectedOptions[0]?.text || 'Kegiatan';
-    const monthWrap = document.getElementById('recapMonthWrap');
-    monthWrap.classList.toggle('hidden', mode === 'semester');
-
-    if (!activePeriod || !classId || !activityId) {
-        document.getElementById('recapTableContainer').innerHTML =
-            `<div class="p-6 text-center text-slate-400 text-sm">Pilih kelas dan kegiatan terlebih dahulu.</div>`;
-        return;
-    }
-
-    try {
-        setLoading(true);
-        const studentsRes = await db.from('students')
-            .select('*')
-            .eq('class_id', classId)
-            .eq('status', 'AKTIF')
-            .order('full_name', { ascending: true });
-        const students = studentsRes.data || [];
-
-        const container = document.getElementById('recapTableContainer');
-        if (students.length === 0) {
-            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Belum ada siswa di kelas ini.</div>`;
-            return;
-        }
-
-        if (mode === 'monthly') {
-            const monthVal = document.getElementById('recapMonthInput').value;
-            const [year, month] = monthVal.split('-').map(Number);
-            const daysInMonth = getMonthDays(year, month);
-            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
-
-            const [logRes, holRes] = await Promise.all([
-                db.from('student_routine_logs').select('*')
-                    .eq('period_id', activePeriod.id)
-                    .eq('class_id', classId)
-                    .eq('activity_id', activityId)
-                    .gte('date', startDate)
-                    .lte('date', endDate),
-                db.from('holidays').select('*')
-                    .eq('period_id', activePeriod.id)
-                    .gte('date', startDate)
-                    .lte('date', endDate)
-            ]);
-
-            const holidaySet = new Set((holRes.data || []).map(h => h.date));
-            const logMap = {};
-            (logRes.data || []).forEach(r => {
-                logMap[`${r.student_id}_${r.date}`] = r.status;
-            });
-
-            currentRecapMatrixData = {
-                type: 'kegiatan', activityName, mode: 'monthly',
-                year, month, daysInMonth, students, attMap: logMap, holidaySet
-            };
-
-            let html = `<table class="min-w-full text-xs border-collapse">
-                <thead class="bg-emerald-700 text-white sticky top-0">
-                    <tr>
-                        <th class="border border-emerald-600 p-1.5 sticky left-0 bg-emerald-700 z-10">No</th>
-                        <th class="border border-emerald-600 p-1.5 text-left min-w-[90px]">NISN</th>
-                        <th class="border border-emerald-600 p-1.5 text-left min-w-[160px] sticky left-7 bg-emerald-700 z-10">Nama Siswa</th>
-                        <th class="border border-emerald-600 p-1.5">L/P</th>`;
-            for (let d = 1; d <= daysInMonth; d++) {
-                html += `<th class="border border-emerald-600 p-1 w-6 text-center">${d}</th>`;
-            }
-            html += `<th class="border border-emerald-600 p-1 bg-emerald-800">H</th>
-                     <th class="border border-emerald-600 p-1 bg-rose-700">T</th>
-                     <th class="border border-emerald-600 p-1 bg-amber-600">I</th>
-                     <th class="border border-emerald-600 p-1 bg-slate-800">%</th></tr></thead><tbody>`;
-
-            students.forEach((s, idx) => {
-                let H = 0, T = 0, I = 0;
-                html += `<tr class="hover:bg-slate-50">
-                    <td class="border p-1 text-center sticky left-0 bg-white">${idx + 1}</td>
-                    <td class="border p-1 font-mono text-[11px]">${s.nisn}</td>
-                    <td class="border p-1 font-medium whitespace-nowrap sticky left-7 bg-white">${s.full_name}</td>
-                    <td class="border p-1 text-center">${s.gender}</td>`;
-
-                for (let d = 1; d <= daysInMonth; d++) {
-                    const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                    const isHol = holidaySet.has(iso) || isSunday(year, month, d);
-                    const st = logMap[`${s.id}_${iso}`];
-
-                    if (isHol) {
-                        html += `<td class="border p-1 text-center bg-slate-200 text-slate-400">L</td>`;
-                    } else if (st === 'H') {
-                        H++; html += `<td class="border p-1 text-center bg-emerald-100 text-emerald-800 font-bold">H</td>`;
-                    } else if (st === 'T') {
-                        T++; html += `<td class="border p-1 text-center bg-rose-100 text-rose-800 font-bold">T</td>`;
-                    } else if (st === 'I') {
-                        I++; html += `<td class="border p-1 text-center bg-amber-100 text-amber-800 font-bold">I</td>`;
-                    } else {
-                        html += `<td class="border p-1 text-center text-slate-300">-</td>`;
-                    }
-                }
-                const total = H + T + I;
-                const pct = total > 0 ? Math.round((H / total) * 100) : 100;
-                html += `<td class="border p-1 text-center font-bold text-emerald-700">${H}</td>
-                         <td class="border p-1 text-center font-bold text-rose-700">${T}</td>
-                         <td class="border p-1 text-center font-bold text-amber-700">${I}</td>
-                         <td class="border p-1 text-center font-bold">${pct}%</td></tr>`;
-            });
-            html += `</tbody></table>`;
-            container.innerHTML = html;
-
-        } else {
-            // REKAP KEGIATAN 1 SEMESTER PENUH
-            const logRes = await db.from('student_routine_logs')
-                .select('student_id, status')
-                .eq('period_id', activePeriod.id)
-                .eq('class_id', classId)
-                .eq('activity_id', activityId);
-
-            const counts = {};
-            students.forEach(s => counts[s.id] = { H: 0, T: 0, I: 0 });
-            (logRes.data || []).forEach(r => {
-                if (counts[r.student_id]) counts[r.student_id][r.status]++;
-            });
-
-            currentRecapMatrixData = { type: 'kegiatan', activityName, mode: 'semester', students, counts };
-
-            let html = `<table class="min-w-full text-xs border-collapse">
-                <thead class="bg-emerald-700 text-white">
-                    <tr>
-                        <th class="border p-2">No</th>
-                        <th class="border p-2 text-left">NISN</th>
-                        <th class="border p-2 text-left">Nama Siswa</th>
-                        <th class="border p-2">L/P</th>
-                        <th class="border p-2 bg-emerald-800">Ikut (H)</th>
-                        <th class="border p-2 bg-rose-700">Tidak (T)</th>
-                        <th class="border p-2 bg-amber-600">Izin/Sakit (I)</th>
-                        <th class="border p-2 bg-slate-800">Persentase</th>
-                    </tr>
-                </thead><tbody>`;
-            students.forEach((s, idx) => {
-                const c = counts[s.id];
-                const tot = c.H + c.T + c.I;
-                const pct = tot > 0 ? Math.round((c.H / tot) * 100) : 100;
-                html += `<tr class="hover:bg-slate-50">
-                    <td class="border p-2 text-center">${idx + 1}</td>
-                    <td class="border p-2 font-mono">${s.nisn}</td>
-                    <td class="border p-2 font-medium">${s.full_name}</td>
-                    <td class="border p-2 text-center">${s.gender}</td>
-                    <td class="border p-2 text-center font-bold text-emerald-700">${c.H}</td>
-                    <td class="border p-2 text-center font-bold text-rose-700">${c.T}</td>
-                    <td class="border p-2 text-center font-bold text-amber-700">${c.I}</td>
-                    <td class="border p-2 text-center font-bold">${pct}%</td>
-                </tr>`;
-            });
-            html += `</tbody></table>`;
-            container.innerHTML = html;
-        }
-    } catch (err) {
-        showToast('Gagal memuat rekap kegiatan: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-};
-
-// Override exportRecapToExcel agar file Excel sesuai dengan jenis rekap
-const _origExportExcel = exportRecapToExcel;
-exportRecapToExcel = function () {
-    if (!currentRecapMatrixData || currentRecapMatrixData.type !== 'kegiatan') {
-        return _origExportExcel();
-    }
-
-    const clsName = document.getElementById('recapClassSelect').selectedOptions[0]?.text || 'Kelas';
-    const d = currentRecapMatrixData;
-    const rows = [];
-
-    if (d.mode === 'monthly') {
-        const header = ['No', 'NISN', 'Nama Siswa', 'L/P'];
-        for (let i = 1; i <= d.daysInMonth; i++) header.push(String(i));
-        header.push('H (Ikut)', 'T (Tidak)', 'I (Izin)', 'Persentase (%)');
-        rows.push([`REKAP KEGIATAN "${d.activityName.toUpperCase()}" - ${SCHOOL_NAME} - ${clsName} (${d.month}/${d.year})`]);
-        rows.push(header);
-
-        d.students.forEach((s, idx) => {
-            let H = 0, T = 0, I = 0;
-            const row = [idx + 1, s.nisn, s.full_name, s.gender];
-            for (let i = 1; i <= d.daysInMonth; i++) {
-                const iso = `${d.year}-${String(d.month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
-                if (d.holidaySet.has(iso) || isSunday(d.year, d.month, i)) {
-                    row.push('L');
-                } else {
-                    const st = d.attMap[`${s.id}_${iso}`] || '';
-                    if (st === 'H') H++;
-                    if (st === 'T') T++;
-                    if (st === 'I') I++;
-                    row.push(st);
-                }
-            }
-            const tot = H + T + I;
-            row.push(H, T, I, tot > 0 ? Math.round((H / tot) * 100) : 100);
-            rows.push(row);
-        });
-    } else {
-        rows.push([`REKAP KEGIATAN "${d.activityName.toUpperCase()}" SEMESTER ${activePeriod?.semester || ''} ${activePeriod?.name || ''} - ${SCHOOL_NAME} - ${clsName}`]);
-        rows.push(['No', 'NISN', 'Nama Siswa', 'L/P', 'H (Ikut)', 'T (Tidak)', 'I (Izin)', 'Persentase (%)']);
-        d.students.forEach((s, idx) => {
-            const c = d.counts[s.id];
-            const tot = c.H + c.T + c.I;
-            rows.push([idx + 1, s.nisn, s.full_name, s.gender, c.H, c.T, c.I, tot > 0 ? Math.round((c.H / tot) * 100) : 100]);
-        });
-    }
-
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Rekap Kegiatan');
-    const safeAct = d.activityName.replace(/[^a-zA-Z0-9]/g, '_');
-    XLSX.writeFile(wb, `Rekap_${safeAct}_${clsName.replace(/\s/g, '_')}_${d.mode}.xlsx`);
-    showToast('File Excel Rekap Kegiatan berhasil diunduh!');
-};
-// =================================================================
-// MODUL BARU: MONITORING KEPALA MADRASAH & KETERLAMBATAN (GURU PIKET)
-// =================================================================
-let lateAllStudentsCache = [];
-
-// 1. Override enterApp agar tampilan awal & menu bawah sesuai Role baru
-const _origEnterApp = enterApp;
-enterApp = function () {
-    _origEnterApp();
-
-    const role = currentUser?.role;
-    const isAdmin = role === 'ADMIN';
-    const isKepsek = role === 'KEPALA_MADRASAH';
-    const isPiket = role === 'GURU_PIKET';
-
-    const showNav = (id, show) => {
-        const el = document.getElementById(id);
-        if (el) el.classList.toggle('hidden', !show);
-    };
-
-    if (isAdmin) {
-        showNav('nav-monitoring', true);
-        showNav('nav-absensi', true);
-        showNav('nav-kegiatan', true);
-        showNav('nav-terlambat', true);
-        showNav('nav-rekap', true);
-        showNav('nav-siswa', true);
-        showNav('nav-pengaturan', true);
-        switchTab('absensi');
-    } else if (isKepsek) {
-        showNav('nav-monitoring', true);
-        showNav('nav-absensi', false);
-        showNav('nav-kegiatan', false);
-        showNav('nav-terlambat', true);
-        showNav('nav-rekap', true);
-        showNav('nav-siswa', false);
-        showNav('nav-pengaturan', false);
-        const rc = document.getElementById('recapClassSelect');
-        if (rc) rc.disabled = false;
-        switchTab('monitoring');
-    } else if (isPiket) {
-        showNav('nav-monitoring', false);
-        showNav('nav-absensi', false);
-        showNav('nav-kegiatan', false);
-        showNav('nav-terlambat', true);
-        showNav('nav-rekap', false);
-        showNav('nav-siswa', false);
-        showNav('nav-pengaturan', false);
-        switchTab('terlambat');
-    } else {
-        // WALI_KELAS / SEKRETARIS
-        showNav('nav-monitoring', false);
-        showNav('nav-terlambat', false);
-        showNav('nav-absensi', true);
-        showNav('nav-kegiatan', true);
-        showNav('nav-rekap', true);
-    }
-};
-
-// 2. Override switchTab agar mendukung tab 'monitoring' & 'terlambat'
-const _origSwitchTab = switchTab;
-switchTab = function (tabName) {
-    _origSwitchTab(tabName);
-    ['monitoring', 'terlambat'].forEach(t => {
-        const view = document.getElementById(`view-${t}`);
-        const navBtn = document.getElementById(`nav-${t}`);
-        if (view) view.classList.toggle('hidden', t !== tabName);
-        if (navBtn) {
-            navBtn.classList.toggle('text-emerald-700', t === tabName);
-            navBtn.classList.toggle('font-bold', t === tabName);
-            navBtn.classList.toggle('text-slate-500', t !== tabName);
-        }
-    });
-
-    if (tabName === 'monitoring') loadMonitoringDashboard();
-    if (tabName === 'terlambat') loadLatenessView();
-};
-
-// =================================================================
-// A. DASHBOARD MONITORING KEPALA MADRASAH & ADMIN (READ-ONLY)
-// =================================================================
-async function loadMonitoringDashboard() {
-    const dateEl = document.getElementById('monDateInput');
-    if (!dateEl) return;
-    if (!dateEl.value) dateEl.value = getTodayISO();
-    const targetDate = dateEl.value;
-    if (!activePeriod) return;
-
-    try {
-        setLoading(true);
-        const [attRes, rouRes, lateRes] = await Promise.all([
-            db.from('attendance_records')
-                .select('class_id, status, recorded_by, updated_at')
-                .eq('period_id', activePeriod.id)
-                .eq('date', targetDate),
-            db.from('student_routine_logs')
-                .select('class_id, status, recorded_by')
-                .eq('period_id', activePeriod.id)
-                .eq('date', targetDate),
-            db.from('student_lateness')
-                .select('*, students(full_name, nisn), classes(name)')
-                .eq('period_id', activePeriod.id)
-                .eq('date', targetDate)
-                .order('created_at', { ascending: false })
-        ]);
-
-        const atts = attRes.data || [];
-        const rous = rouRes.data || [];
-        const lates = lateRes.data || [];
-
-        // Ringkasan angka atas
-        let tH = 0, tSI = 0, tA = 0;
-        atts.forEach(a => {
-            if (a.status === 'H') tH++;
-            else if (a.status === 'S' || a.status === 'I') tSI++;
-            else if (a.status === 'A') tA++;
-        });
-        document.getElementById('monTotalH').textContent = tH;
-        document.getElementById('monTotalSI').textContent = tSI;
-        document.getElementById('monTotalA').textContent = tA;
-        document.getElementById('monTotalLate').textContent = lates.length;
-
-        // Kartu status per kelas
-        const classCardsEl = document.getElementById('monClassCards');
-        classCardsEl.innerHTML = allClasses.map(c => {
-            const cAtt = atts.filter(a => a.class_id === c.id);
-            const cRou = rous.filter(r => r.class_id === c.id);
-            const cH = cAtt.filter(a => a.status === 'H').length;
-            const cS = cAtt.filter(a => a.status === 'S').length;
-            const cI = cAtt.filter(a => a.status === 'I').length;
-            const cA = cAtt.filter(a => a.status === 'A').length;
-            const absDone = cAtt.length > 0;
-            const rouDone = cRou.length > 0;
-
-            return `
-            <div class="p-3 rounded-xl border ${absDone ? 'bg-emerald-50/50 border-emerald-200' : 'bg-slate-50 border-slate-200'} flex flex-wrap items-center justify-between gap-2">
-                <div>
-                    <div class="font-bold text-sm text-slate-800">${c.name}</div>
-                    <div class="text-[11px] mt-0.5 flex flex-wrap gap-2">
-                        <span class="${absDone ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}">
-                            Absensi: ${absDone ? `✅ Sudah (${cH}H/${cS}S/${cI}I/${cA}A)` : '⏳ Belum Diabsen'}
-                        </span>
-                        <span class="${rouDone ? 'text-teal-700 font-semibold' : 'text-slate-400'}">
-                            • Kegiatan: ${rouDone ? '✅ Sudah Lapor' : 'Belum'}
-                        </span>
-                    </div>
-                </div>
-            </div>`;
-        }).join('');
-
-        // Daftar terlambat hari ini di Dashboard
-        const monLateEl = document.getElementById('monLateList');
-        if (lates.length === 0) {
-            monLateEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-4">Tidak ada siswa terlambat pada tanggal ini.</div>`;
-        } else {
-            monLateEl.innerHTML = lates.map((l, i) => `
-                <div class="p-2.5 rounded-xl border border-amber-200 bg-amber-50/40 flex items-center justify-between gap-2">
-                    <div class="min-w-0">
-                        <div class="text-xs font-bold text-slate-800 truncate">${i + 1}. ${l.students?.full_name || '-'} (${l.classes?.name || '-'})</div>
-                        <div class="text-[11px] text-slate-600">${l.reason}${l.follow_up ? ' • ' + l.follow_up : ''}</div>
-                    </div>
-                    <span class="shrink-0 text-[11px] font-bold px-2 py-1 rounded-lg bg-amber-100 text-amber-800">${l.arrival_time || '-'}</span>
-                </div>
-            `).join('');
-        }
-    } catch (err) {
-        showToast('Gagal memuat dashboard monitoring: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-}
-
-// =================================================================
-// B. KETERLAMBATAN SISWA (GURU PIKET, ADMIN & READ-ONLY KEPSEK)
-// =================================================================
-async function loadLatenessView() {
-    const dateEl = document.getElementById('lateDateInput');
-    const timeEl = document.getElementById('lateTimeInput');
-    const inputCard = document.getElementById('lateInputCard');
-    const classFilter = document.getElementById('lateClassFilter');
-    if (!dateEl) return;
-
-    if (!dateEl.value) dateEl.value = getTodayISO();
-    if (timeEl && !timeEl.value) {
-        const now = new Date();
-        timeEl.value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    }
-
-    // Sembunyikan form input untuk Kepala Madrasah (Read-Only)
-    const isReadOnly = currentUser?.role === 'KEPALA_MADRASAH';
-    if (inputCard) inputCard.classList.toggle('hidden', isReadOnly);
-
-    if (classFilter && classFilter.options.length === 0) {
-        classFilter.innerHTML = `<option value="ALL">Semua Kelas</option>` +
-            allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
-    }
-
-    try {
-        setLoading(true);
-        if (lateAllStudentsCache.length === 0) {
-            const { data } = await db.from('students')
-                .select('id, nisn, full_name, gender, class_id, classes(name)')
-                .eq('status', 'AKTIF')
-                .order('full_name', { ascending: true });
-            lateAllStudentsCache = data || [];
-        }
-        renderLateStudentOptions();
-
-        const targetDate = dateEl.value;
-        const { data: lates, error } = await db.from('student_lateness')
-            .select('*, students(full_name, nisn), classes(name)')
-            .eq('period_id', activePeriod.id)
-            .eq('date', targetDate)
-            .order('created_at', { ascending: false });
-        if (error) throw error;
-
-        const listEl = document.getElementById('lateTodayList');
-        const countEl = document.getElementById('lateTodayCount');
-        if (countEl) countEl.textContent = `${(lates || []).length} siswa`;
-
-        if (!lates || lates.length === 0) {
-            listEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-6">Belum ada catatan keterlambatan pada tanggal ini.</div>`;
-            return;
-        }
-
-        listEl.innerHTML = lates.map((l, idx) => `
-            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                    <div class="text-xs font-bold text-slate-800 truncate">${idx + 1}. ${l.students?.full_name || '-'} <span class="font-normal text-slate-500">(${l.classes?.name || '-'})</span></div>
-                    <div class="text-[11px] text-slate-600 mt-0.5">⏰ <strong>${l.arrival_time || '-'}</strong> • ${l.reason}</div>
-                    <div class="text-[10px] text-slate-500">${l.follow_up || ''}${l.note ? ' • ' + l.note : ''} • Dicatat: ${l.recorded_by}</div>
-                </div>
-                ${!isReadOnly ? `
-                    <button type="button" onclick="deleteLatenessRecord('\${l.id}')"
-                        class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-[10px] font-bold hover:bg-rose-200">
-                        Hapus
-                    </button>
-                ` : ''}
-            </div>
-        `).join('');
-    } catch (err) {
-        showToast('Gagal memuat keterlambatan: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-}
-
-function renderLateStudentOptions() {
-    const classId = document.getElementById('lateClassFilter')?.value || 'ALL';
-    const kw = (document.getElementById('lateSearchInput')?.value || '').trim().toLowerCase();
-    const sel = document.getElementById('lateStudentSelect');
-    if (!sel) return;
-
-    const filtered = lateAllStudentsCache.filter(s => {
-        const matchClass = classId === 'ALL' || s.class_id === classId;
-        const matchKw = !kw || s.full_name.toLowerCase().includes(kw) || (s.nisn || '').includes(kw);
-        return matchClass && matchKw;
-    });
-
-    sel.innerHTML = `<option value="">-- Pilih Siswa (${filtered.length} ditemukan) --</option>` +
-        filtered.map(s => `<option value="${s.id}" data-class="${s.class_id}">${s.full_name} — ${s.classes?.name || '-'}</option>`).join('');
-}
-
-async function saveLatenessRecord(e) {
-    e.preventDefault();
-    const sel = document.getElementById('lateStudentSelect');
-    const studentId = sel.value;
-    const classId = sel.selectedOptions[0]?.dataset?.class;
-    const date = document.getElementById('lateDateInput').value || getTodayISO();
-    const arrival_time = document.getElementById('lateTimeInput').value;
-    const reason = document.getElementById('lateReasonSelect').value;
-    const follow_up = document.getElementById('lateFollowUpSelect').value;
-    const note = document.getElementById('lateNoteInput').value.trim() || null;
-
-    if (!studentId || !classId || !activePeriod) {
-        showToast('Pilih siswa terlebih dahulu!', 'warning');
-        return;
-    }
-
-    try {
-        setLoading(true);
-        const { error } = await db.from('student_lateness').insert({
-            period_id: activePeriod.id,
-            class_id: classId,
-            student_id: studentId,
-            date,
-            arrival_time,
-            reason,
-            follow_up,
-            note,
-            recorded_by: currentUser.full_name
-        });
-        if (error) throw error;
-
-        document.getElementById('lateNoteInput').value = '';
-        document.getElementById('lateSearchInput').value = '';
-        showToast('Catatan keterlambatan berhasil disimpan!');
-        await loadLatenessView();
-    } catch (err) {
-        showToast('Gagal menyimpan keterlambatan: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-}
-
-async function deleteLatenessRecord(id) {
-    if (!confirm('Hapus catatan keterlambatan ini?')) return;
-    try {
-        setLoading(true);
-        const { error } = await db.from('student_lateness').delete().eq('id', id);
-        if (error) throw error;
-        showToast('Catatan keterlambatan dihapus.');
-        await loadLatenessView();
-    } catch (err) {
-        showToast('Gagal menghapus: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-}
-
-// =================================================================
-// C. REKAP KETERLAMBATAN (BULANAN/SEMESTER + EXPORT EXCEL)
-// =================================================================
-const _origSwitchRecapType = switchRecapType;
-switchRecapType = async function (type) {
-    currentRecapType = type;
-    const btnAbs = document.getElementById('btnRecapTypeAbsensi');
-    const btnKeg = document.getElementById('btnRecapTypeKegiatan');
-    const btnTer = document.getElementById('btnRecapTypeTerlambat');
-    const actWrap = document.getElementById('recapActivityWrap');
-
-    const activeCls = 'py-2 rounded-lg text-[11px] font-bold bg-white text-emerald-700 shadow-sm transition';
-    const idleCls = 'py-2 rounded-lg text-[11px] font-semibold text-slate-500 transition';
-
-    if (btnAbs) btnAbs.className = type === 'absensi' ? activeCls : idleCls;
-    if (btnKeg) btnKeg.className = type === 'kegiatan' ? activeCls : idleCls;
-    if (btnTer) btnTer.className = type === 'terlambat' ? activeCls : idleCls;
-
-    if (actWrap) actWrap.classList.toggle('hidden', type !== 'kegiatan');
-    if (type === 'kegiatan') await populateRecapActivities();
-
-    loadRecap();
-};
-
-const _origLoadRecap2 = loadRecap;
-loadRecap = async function () {
-    if (currentRecapType !== 'terlambat') {
-        return _origLoadRecap2();
-    }
-
-    const mode = document.getElementById('recapModeSelect').value;
-    const classId = document.getElementById('recapClassSelect').value;
-    const monthWrap = document.getElementById('recapMonthWrap');
-    monthWrap.classList.toggle('hidden', mode === 'semester');
-    if (!activePeriod || !classId) return;
-
-    try {
-        setLoading(true);
-        let q = db.from('student_lateness')
-            .select('*, students(full_name, nisn, gender)')
-            .eq('period_id', activePeriod.id)
-            .eq('class_id', classId);
-
-        let periodLabel = `Semester ${activePeriod.semester} ${activePeriod.name}`;
-        if (mode === 'monthly') {
-            const monthVal = document.getElementById('recapMonthInput').value;
-            const [year, month] = monthVal.split('-').map(Number);
-            const daysInMonth = getMonthDays(year, month);
-            const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-            const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
-            q = q.gte('date', startDate).lte('date', endDate);
-            periodLabel = `Bulan ${month}/${year}`;
-        }
-
-        const { data, error } = await q.order('date', { ascending: false });
-        if (error) throw error;
-
-        // Kelompokkan per siswa & urutkan dari paling sering terlambat
-        const grouped = {};
-        (data || []).forEach(r => {
-            if (!grouped[r.student_id]) {
-                grouped[r.student_id] = {
-                    nisn: r.students?.nisn || '-',
-                    full_name: r.students?.full_name || '-',
-                    gender: r.students?.gender || '-',
-                    count: 0,
-                    dates: []
-                };
-            }
-            grouped[r.student_id].count++;
-            grouped[r.student_id].dates.push(`${r.date} (${r.arrival_time || '-'})`);
-        });
-
-        const list = Object.values(grouped).sort((a, b) => b.count - a.count);
-        currentRecapMatrixData = { type: 'terlambat', mode, periodLabel, list };
-
-        const container = document.getElementById('recapTableContainer');
-        if (list.length === 0) {
-            container.innerHTML = `<div class="p-6 text-center text-slate-400 text-sm">Tidak ada data keterlambatan pada periode ini.</div>`;
-            return;
-        }
-
-        container.innerHTML = `<table class="min-w-full text-xs border-collapse">
-            <thead class="bg-amber-600 text-white">
-                <tr>
-                    <th class="border p-2">No</th>
-                    <th class="border p-2 text-left">NISN</th>
-                    <th class="border p-2 text-left">Nama Siswa</th>
-                    <th class="border p-2">L/P</th>
-                    <th class="border p-2">Jml Telat</th>
-                    <th class="border p-2 text-left">Status Pembinaan</th>
-                    <th class="border p-2 text-left">Riwayat Tanggal</th>
-                </tr>
-            </thead>
-            <tbody>
-                ${list.map((s, idx) => {
-                    const badge = s.count >= 5
-                        ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">Kritis (Panggil Ortu)</span>'
-                        : s.count >= 3
-                            ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">Perhatian (Pembinaan)</span>'
-                            : '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">Normal</span>';
-                    return `<tr class="hover:bg-slate-50">
-                        <td class="border p-2 text-center">\${idx + 1}</td>
-                        <td class="border p-2 font-mono">\${s.nisn}</td>
-                        <td class="border p-2 font-medium">\${s.full_name}</td>
-                        <td class="border p-2 text-center">\${s.gender}</td>
-                        <td class="border p-2 text-center font-bold">\${s.count}x</td>
-                        <td class="border p-2">\${badge}</td>
-                        <td class="border p-2 text-[11px] text-slate-600">\${s.dates.join(', ')}</td>
-                    </tr>`;
-                }).join('')}
-            </tbody>
-        </table>`;
-    } catch (err) {
-        showToast('Gagal memuat rekap terlambat: ' + err.message, 'error');
-    } finally {
-        setLoading(false);
-    }
-};
-
-const _origExportExcel2 = exportRecapToExcel;
-exportRecapToExcel = function () {
-    if (!currentRecapMatrixData || currentRecapMatrixData.type !== 'terlambat') {
-        return _origExportExcel2();
-    }
-    const clsName = document.getElementById('recapClassSelect').selectedOptions[0]?.text || 'Kelas';
-    const d = currentRecapMatrixData;
-    const rows = [
-        [`REKAP KETERLAMBATAN SISWA - ${SCHOOL_NAME} - ${clsName} (${d.periodLabel})`],
-        ['No', 'NISN', 'Nama Siswa', 'L/P', 'Jumlah Terlambat', 'Riwayat Tanggal & Jam']
-    ];
-    d.list.forEach((s, idx) => {
-        rows.push([idx + 1, s.nisn, s.full_name, s.gender, s.count, s.dates.join(', ')]);
-    });
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    X
