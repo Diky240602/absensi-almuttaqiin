@@ -58,13 +58,13 @@
                 </div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Akses (4–6 Digit)</label>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">PIN / Password</label>
                     <div class="relative">
-                        <input id="loginPinInput" type="password" inputmode="numeric" maxlength="6" placeholder="Masukkan PIN Anda" required
-                            class="w-full px-3 py-2.5 pr-10 rounded-xl border border-slate-300 text-sm tracking-widest text-center bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <input id="loginPinInput" type="password" maxlength="20" placeholder="Masukkan PIN / Password" required
+                            class="w-full px-3 py-2.5 pr-10 rounded-xl border border-slate-300 text-sm tracking-wider text-center bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500">
                         <button type="button" onclick="togglePinVisibility('loginPinInput', this)"
                             class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-emerald-700"
-                            title="Lihat/Sembunyikan PIN">
+                            title="Lihat/Sembunyikan Password">
                             👁️
                         </button>
                     </div>
@@ -76,7 +76,7 @@
             </form>
 
             <p class="text-[11px] text-center text-slate-400 mt-5">
-                Validasi PIN terenkripsi • Semester Genap 2026/2027
+                Validasi terenkripsi • Semester Genap 2026/2027
             </p>
         </div>
     </section>
@@ -679,17 +679,17 @@
                 </div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Akses (4–6 Digit Angka)</label>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">PIN / Password (Huruf / Angka)</label>
                     <div class="relative">
-                        <input type="password" inputmode="numeric" maxlength="6" id="userFormPin" placeholder="Minimal 4 digit angka"
-                            class="w-full px-3 py-2 pr-10 rounded-xl border border-slate-300 text-sm tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <input type="password" maxlength="20" id="userFormPin" placeholder="Minimal 4 karakter"
+                            class="w-full px-3 py-2 pr-10 rounded-xl border border-slate-300 text-sm tracking-wider text-center focus:outline-none focus:ring-2 focus:ring-emerald-500">
                         <button type="button" onclick="togglePinVisibility('userFormPin', this)"
                             class="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-emerald-700"
-                            title="Lihat/Sembunyikan PIN">
+                            title="Lihat/Sembunyikan Password">
                             👁️
                         </button>
                     </div>
-                    <p id="userFormPinHint" class="text-[10px] text-slate-400 mt-1">Wajib diisi saat membuat akun baru.</p>
+                    <p id="userFormPinHint" class="text-[10px] text-slate-400 mt-1">Minimal 4 karakter (boleh angka, huruf, atau kombinasi).</p>
                 </div>
 
                 <div class="flex justify-end gap-2 pt-2">
