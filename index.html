@@ -636,6 +636,63 @@
     </div>
 
     <!-- =================================================================
+    MODAL: TAMBAH / EDIT AKUN PETUGAS
+    ================================================================= -->
+    <div id="userModal" class="hidden fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl p-5 space-y-4">
+            <div class="flex items-center justify-between border-b pb-2">
+                <h3 id="userModalTitle" class="font-bold text-slate-800 text-base">Tambah Akun Petugas</h3>
+                <button type="button" onclick="closeUserModal()" class="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
+            </div>
+
+            <form onsubmit="saveUserForm(event)" class="space-y-3">
+                <input type="hidden" id="userFormId">
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Nama / Jabatan</label>
+                    <input type="text" id="userFormName" required placeholder="Contoh: Guru Piket Senin / Budi, S.Pd."
+                        class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Pilih Jenis Akun (Role)</label>
+                    <select id="userFormRole" onchange="toggleUserClassField()" required
+                        class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <option value="GURU_PIKET">⏰ Guru Piket (Input Keterlambatan)</option>
+                        <option value="SEKRETARIS">📋 Sekretaris Kelas (Absensi & Kegiatan)</option>
+                        <option value="WALI_KELAS">👨‍🏫 Wali Kelas (Absensi & Kegiatan)</option>
+                        <option value="KEPALA_MADRASAH">📊 Kepala Madrasah (Monitoring Read-Only)</option>
+                        <option value="ADMIN">⚙️ Admin / Waka Kesiswaan (Akses Penuh)</option>
+                    </select>
+                </div>
+
+                <div id="userFormClassWrap" class="hidden">
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Pilih Kelas</label>
+                    <select id="userFormClass" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Akses (4–6 Digit Angka)</label>
+                    <input type="password" inputmode="numeric" maxlength="6" id="userFormPin" placeholder="Minimal 4 digit angka"
+                        class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <p id="userFormPinHint" class="text-[10px] text-slate-400 mt-1">Wajib diisi saat membuat akun baru.</p>
+                </div>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeUserModal()"
+                        class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200">
+                        Batal
+                    </button>
+                    <button type="submit"
+                        class="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 shadow">
+                        Simpan Akun
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- =================================================================
     3. URUTAN SCRIPT (WAJIB: SUPABASE -> CONFIG -> APP)
     ================================================================= -->
     <script src="config.js"></script>
