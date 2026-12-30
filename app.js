@@ -1861,3 +1861,126 @@ async function saveRoutineReport() {
         setLoading(false);
     }
 }
+
+// =================================================================
+// FITUR KELOLA AKUN: TAMBAH, EDIT & GANTI PIN LANGSUNG DARI ADMIN
+// =================================================================
+loadAdminSettings = async function () {
+    await loadInitialMeta();
+
+    const periodsContainer = document.getElementById('academicYearsList');
+    if (periodsContainer) {
+        periodsContainer.innerHTML = allPeriods.map(p => `
+            <div class="flex items-center justify-between p-2.5 rounded-lg border ${p.is_active ? 'bg-emerald-50 border-emerald-300' : 'bg-white'}">
+                <div>
+                    <div class="font-semibold text-sm">${p.name} - Semester ${p.semester}</div>
+                    <div class="text-xs text-slate-500">${p.is_active ? '🟢 Sedang Aktif' : 'Arsip'}</div>
+                </div>
+                ${!p.is_active ? `<button onclick="activatePeriod('${p.id}')" class="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Aktifkan</button>` : ''}
+            </div>
+        `).join('');
+    }
+
+    const usersContainer = document.getElementById('adminUsersList');
+    if (usersContainer) {
+        usersContainer.innerHTML = allUsersList.map(u => `
+            <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+                <div class="min-w-0">
+                    <div class="font-bold text-slate-800 truncate">${u.full_name}</div>
+                    <div class="text-[11px] text-slate-500">${u.role.replace(/_/g, ' ')} • ${u.classes?.name || 'Semua Kelas'}</div>
+                </div>
+                <button type="button" onclick='openUserModal(${JSON.stringify(u).replace(/'/g, "&#39;")})'
+                    class="shrink-0 px-3 py-1.5 rounded-lg bg-sky-100 text-sky-700 font-bold hover:bg-sky-200 transition">
+                    Edit
+                </button>
+            </div>
+        `).join('');
+    }
+};
+
+function toggleUserClassField() {
+    const role = document.getElementById('userFormRole')?.value;
+    const wrap = document.getElementById('userFormClassWrap');
+    const needsClass = role === 'SEKRETARIS' || role === 'WALI_KELAS';
+    if (wrap) wrap.classList.toggle('hidden', !needsClass);
+}
+
+function openUserModal(user = null) {
+    const modal = document.getElementById('userModal');
+    const title = document.getElementById('userModalTitle');
+    const idEl = document.getElementById('userFormId');
+    const nameEl = document.getElementById('userFormName');
+    const roleEl = document.getElementById('userFormRole');
+    const classEl = document.getElementById('userFormClass');
+    const pinEl = document.getElementById('userFormPin');
+    const pinHint = document.getElementById('userFormPinHint');
+
+    if (!modal) return;
+
+    // Pastikan dropdown kelas selalu terisi
+    if (classEl) {
+        classEl.innerHTML = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+    }
+
+    if (user) {
+        title.textContent = 'Edit Akun Petugas';
+        idEl.value = user.id;
+        nameEl.value = user.full_name;
+        roleEl.value = user.role;
+        if (classEl && user.class_id) classEl.value = user.class_id;
+        pinEl.value = '';
+        pinEl.required = true;
+        pinHint.textContent = 'Masukkan PIN baru (4–6 digit) untuk menyimpan perubahan akun.';
+    } else {
+        title.textContent = 'Tambah Akun Petugas';
+        idEl.value = '';
+        nameEl.value = '';
+        roleEl.value = 'GURU_PIKET';
+        pinEl.value = '';
+        pinEl.required = true;
+        pinHint.textContent = 'Wajib diisi 4–6 digit angka.';
+    }
+
+    toggleUserClassField();
+    modal.classList.remove('hidden');
+}
+
+function closeUserModal() {
+    const modal = document.getElementById('userModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function saveUserForm(e) {
+    e.preventDefault();
+    const id = document.getElementById('userFormId').value || null;
+    const full_name = document.getElementById('userFormName').value.trim();
+    const role = document.getElementById('userFormRole').value;
+    const needsClass = role === 'SEKRETARIS' || role === 'WALI_KELAS';
+    const class_id = needsClass ? (document.getElementById('userFormClass').value || null) : null;
+    const pin = document.getElementById('userFormPin').value.trim();
+
+    if (!full_name || pin.length < 4) {
+        showToast('Nama wajib diisi & PIN minimal 4 digit angka!', 'warning');
+        return;
+    }
+
+    try {
+        setLoading(true);
+        const { error } = await db.rpc('upsert_user_account', {
+            p_id: id,
+            p_full_name: full_name,
+            p_role: role,
+            p_class_id: class_id,
+            p_pin: pin
+        });
+        if (error) throw error;
+
+        showToast(id ? 'Akun berhasil diperbarui!' : 'Akun baru berhasil ditambahkan!');
+        closeUserModal();
+        await loadAdminSettings();
+    } catch (err) {
+        showToast('Gagal menyimpan akun: ' + err.message, 'error');
+    } finally {
+        setLoading(false);
+    }
+}
