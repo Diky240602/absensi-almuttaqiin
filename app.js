@@ -95,7 +95,7 @@ async function loadInitialMeta() {
         const [periodsRes, classesRes, usersRes] = await Promise.all([
             db.from('academic_periods').select('*').order('created_at', { ascending: false }),
             db.from('classes').select('*').order('level', { ascending: true }),
-            db.from('users').select('id, full_name, role, class_id, is_active, classes(name)').eq('is_active', true).order('role', { ascending: true })
+            db.from('users').select('id, full_name, role, class_id, is_active, pin_plain, classes(name)').eq('is_active', true).order('role', { ascending: true })
         ]);
 
         allPeriods = periodsRes.data || [];
@@ -1474,7 +1474,7 @@ async function saveExcelStudentsBulk() {
 }
 
 // =================================================================
-// FITUR 4: ADMIN — TAHUN AJARAN, AKUN & WIZARD NAIK KELAS/TAMAT
+// FITUR 4: ADMIN — TAHUN AJARAN, KELOLA AKUN (DENGAN INTIP PIN) & WIZARD
 // =================================================================
 async function loadAdminSettings() {
     await loadInitialMeta();
@@ -1494,14 +1494,32 @@ async function loadAdminSettings() {
 
     const usersContainer = document.getElementById('adminUsersList');
     if (usersContainer) {
-        usersContainer.innerHTML = allUsersList.map(u => `
-            <div class="flex items-center justify-between p-2.5 rounded-lg border bg-slate-50 text-xs">
-                <div>
-                    <div class="font-bold text-slate-800">${u.full_name}</div>
-                    <div class="text-[11px] text-slate-500">${u.role} • ${u.classes?.name || 'Semua Kelas'}</div>
+        usersContainer.innerHTML = allUsersList.map(u => {
+            const safePin = u.pin_plain ? u.pin_plain : 'Belum tercatat';
+            const maskedPin = u.pin_plain ? '••••' : '—';
+            return `
+            <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+                <div class="min-w-0">
+                    <div class="font-bold text-slate-800 truncate">${u.full_name}</div>
+                    <div class="text-[11px] text-slate-500">${u.role.replace(/_/g, ' ')} • ${u.classes?.name || 'Semua Kelas'}</div>
+                    <div class="mt-1 flex items-center gap-1.5 text-[11px]">
+                        <span class="text-slate-500">PIN:</span>
+                        <span id="pin-text-${u.id}" data-real="${safePin}" data-masked="${maskedPin}" data-shown="0"
+                            class="font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                            ${maskedPin}
+                        </span>
+                        <button type="button" onclick="toggleListPin('${u.id}', this)"
+                            class="text-slate-500 hover:text-emerald-700" title="Lihat/Sembunyikan PIN">
+                            👁️
+                        </button>
+                    </div>
                 </div>
-            </div>
-        `).join('');
+                <button type="button" onclick='openUserModal(${JSON.stringify(u).replace(/'/g, "&#39;")})'
+                    class="shrink-0 px-3 py-1.5 rounded-lg bg-sky-100 text-sky-700 font-bold hover:bg-sky-200 transition">
+                    Edit
+                </button>
+            </div>`;
+        }).join('');
     }
 }
 
@@ -1863,41 +1881,8 @@ async function saveRoutineReport() {
 }
 
 // =================================================================
-// FITUR KELOLA AKUN: TAMBAH, EDIT & GANTI PIN LANGSUNG DARI ADMIN
+// FITUR MODAL TAMBAH / EDIT AKUN PETUGAS
 // =================================================================
-loadAdminSettings = async function () {
-    await loadInitialMeta();
-
-    const periodsContainer = document.getElementById('academicYearsList');
-    if (periodsContainer) {
-        periodsContainer.innerHTML = allPeriods.map(p => `
-            <div class="flex items-center justify-between p-2.5 rounded-lg border ${p.is_active ? 'bg-emerald-50 border-emerald-300' : 'bg-white'}">
-                <div>
-                    <div class="font-semibold text-sm">${p.name} - Semester ${p.semester}</div>
-                    <div class="text-xs text-slate-500">${p.is_active ? '🟢 Sedang Aktif' : 'Arsip'}</div>
-                </div>
-                ${!p.is_active ? `<button onclick="activatePeriod('${p.id}')" class="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Aktifkan</button>` : ''}
-            </div>
-        `).join('');
-    }
-
-    const usersContainer = document.getElementById('adminUsersList');
-    if (usersContainer) {
-        usersContainer.innerHTML = allUsersList.map(u => `
-            <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs">
-                <div class="min-w-0">
-                    <div class="font-bold text-slate-800 truncate">${u.full_name}</div>
-                    <div class="text-[11px] text-slate-500">${u.role.replace(/_/g, ' ')} • ${u.classes?.name || 'Semua Kelas'}</div>
-                </div>
-                <button type="button" onclick='openUserModal(${JSON.stringify(u).replace(/'/g, "&#39;")})'
-                    class="shrink-0 px-3 py-1.5 rounded-lg bg-sky-100 text-sky-700 font-bold hover:bg-sky-200 transition">
-                    Edit
-                </button>
-            </div>
-        `).join('');
-    }
-};
-
 function toggleUserClassField() {
     const role = document.getElementById('userFormRole')?.value;
     const wrap = document.getElementById('userFormClassWrap');
@@ -1917,7 +1902,6 @@ function openUserModal(user = null) {
 
     if (!modal) return;
 
-    // Pastikan dropdown kelas selalu terisi
     if (classEl) {
         classEl.innerHTML = allClasses.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
     }
@@ -1928,9 +1912,9 @@ function openUserModal(user = null) {
         nameEl.value = user.full_name;
         roleEl.value = user.role;
         if (classEl && user.class_id) classEl.value = user.class_id;
-        pinEl.value = '';
+        pinEl.value = user.pin_plain || '';
         pinEl.required = true;
-        pinHint.textContent = 'Masukkan PIN baru (4–6 digit) untuk menyimpan perubahan akun.';
+        pinHint.textContent = 'Masukkan/perbarui PIN (4–6 digit) untuk menyimpan perubahan akun.';
     } else {
         title.textContent = 'Tambah Akun Petugas';
         idEl.value = '';
@@ -1997,5 +1981,20 @@ function togglePinVisibility(inputId, btnEl) {
     } else {
         input.type = 'password';
         btnEl.textContent = '👁️';
+    }
+}
+
+function toggleListPin(userId, btnEl) {
+    const el = document.getElementById(`pin-text-${userId}`);
+    if (!el) return;
+    const isShown = el.getAttribute('data-shown') === '1';
+    if (isShown) {
+        el.textContent = el.getAttribute('data-masked');
+        el.setAttribute('data-shown', '0');
+        btnEl.textContent = '👁️';
+    } else {
+        el.textContent = el.getAttribute('data-real');
+        el.setAttribute('data-shown', '1');
+        btnEl.textContent = '🙈';
     }
 }
