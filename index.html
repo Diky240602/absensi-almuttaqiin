@@ -100,6 +100,137 @@
         <!-- KONTEN UTAMA -->
         <main class="max-w-5xl mx-auto px-3 sm:px-4 py-4">
 
+            <!-- ======================= TAB 0: MONITORING KEPALA MADRASAH ======================= -->
+            <div id="view-monitoring" class="hidden space-y-4">
+                <div class="bg-white rounded-2xl border border-emerald-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="font-bold text-emerald-900 text-base">📊 Dashboard Monitoring Harian</h2>
+                        <p class="text-[11px] text-slate-500">Pantauan real-time MTsS Al-Muttaqiin (Read-Only)</p>
+                    </div>
+                    <input type="date" id="monDateInput" onchange="loadMonitoringDashboard()"
+                        class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50">
+                </div>
+
+                <!-- Ringkasan Angka Cepat -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-center">
+                        <div class="text-[11px] text-emerald-700 font-semibold">Total Hadir (H)</div>
+                        <div id="monTotalH" class="text-xl font-bold text-emerald-800">0</div>
+                    </div>
+                    <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-center">
+                        <div class="text-[11px] text-amber-700 font-semibold">Sakit / Izin</div>
+                        <div id="monTotalSI" class="text-xl font-bold text-amber-800">0</div>
+                    </div>
+                    <div class="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-center">
+                        <div class="text-[11px] text-rose-700 font-semibold">Alpa (A)</div>
+                        <div id="monTotalA" class="text-xl font-bold text-rose-800">0</div>
+                    </div>
+                    <div class="bg-indigo-50 border border-indigo-200 rounded-2xl p-3 text-center">
+                        <div class="text-[11px] text-indigo-700 font-semibold">Terlambat</div>
+                        <div id="monTotalLate" class="text-xl font-bold text-indigo-800">0</div>
+                    </div>
+                </div>
+
+                <!-- Status Absensi & Kegiatan Per Kelas -->
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5">
+                    <h3 class="font-bold text-sm text-slate-800">Status Laporan Per Kelas</h3>
+                    <div id="monClassCards" class="space-y-2"></div>
+                </div>
+
+                <!-- Daftar Siswa Terlambat Hari Ini -->
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5">
+                    <h3 class="font-bold text-sm text-slate-800">⏰ Siswa Terlambat Hari Ini</h3>
+                    <div id="monLateList" class="space-y-2"></div>
+                </div>
+            </div>
+
+            <!-- ======================= TAB TERLAMBAT (GURU PIKET & ADMIN) ======================= -->
+            <div id="view-terlambat" class="hidden space-y-4">
+                <!-- Form Input (Disembunyikan otomatis untuk Kepala Madrasah) -->
+                <div id="lateInputCard" class="bg-white rounded-2xl border border-amber-200 p-4 shadow-sm space-y-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <h2 class="font-bold text-slate-800 text-base">⏰ Catat Keterlambatan Siswa</h2>
+                        <input type="date" id="lateDateInput" onchange="loadLatenessView()"
+                            class="px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-medium bg-slate-50">
+                    </div>
+
+                    <form onsubmit="saveLatenessRecord(event)" class="space-y-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Filter Kelas</label>
+                                <select id="lateClassFilter" onchange="renderLateStudentOptions()"
+                                    class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"></select>
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Cari Cepat Nama Siswa</label>
+                                <input type="text" id="lateSearchInput" oninput="renderLateStudentOptions()"
+                                    placeholder="Ketik beberapa huruf nama..."
+                                    class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50 focus:outline-none focus:border-emerald-500">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Pilih Siswa</label>
+                            <select id="lateStudentSelect" required
+                                class="w-full px-3 py-2.5 rounded-xl border border-emerald-400 text-xs font-semibold bg-emerald-50 text-emerald-900">
+                                <option value="">-- Pilih Siswa --</option>
+                            </select>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Jam Datang</label>
+                                <input type="time" id="lateTimeInput" required
+                                    class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Alasan</label>
+                                <select id="lateReasonSelect" required
+                                    class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white">
+                                    <option value="Bangun kesiangan">Bangun kesiangan</option>
+                                    <option value="Kendala jalan / ban bocor">Kendala jalan / ban bocor</option>
+                                    <option value="Urusan keluarga">Urusan keluarga</option>
+                                    <option value="Cuaca / hujan">Cuaca / hujan</option>
+                                    <option value="Lainnya">Lainnya</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Tindak Lanjut (Opsional)</label>
+                                <select id="lateFollowUpSelect"
+                                    class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white">
+                                    <option value="Ditegur lisan">Ditegur lisan</option>
+                                    <option value="Piket kebersihan">Piket kebersihan</option>
+                                    <option value="Pembinaan Wali Kelas">Pembinaan Wali Kelas</option>
+                                    <option value="Dipanggil Waka Kesiswaan">Dipanggil Waka Kesiswaan</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Catatan (Opsional)</label>
+                                <input type="text" id="lateNoteInput" placeholder="Keterangan tambahan..."
+                                    class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50">
+                            </div>
+                        </div>
+
+                        <button type="submit"
+                            class="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md transition">
+                            💾 Simpan Catatan Keterlambatan
+                        </button>
+                    </form>
+                </div>
+
+                <!-- Daftar Terlambat Hari Ini -->
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <h3 class="font-bold text-sm text-slate-800">Daftar Siswa Terlambat Hari Ini</h3>
+                        <span id="lateTodayCount" class="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">0 siswa</span>
+                    </div>
+                    <div id="lateTodayList" class="space-y-2"></div>
+                </div>
+            </div>
+
             <!-- ======================= TAB 1: ABSENSI HARIAN ======================= -->
             <div id="view-absensi" class="space-y-3">
                 <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
@@ -191,14 +322,18 @@
             <div id="view-rekap" class="hidden space-y-3">
                 <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
                     <!-- Pilihan Jenis Rekap -->
-                    <div class="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                    <div class="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
                         <button type="button" id="btnRecapTypeAbsensi" onclick="switchRecapType('absensi')"
-                            class="py-2 rounded-lg text-xs font-bold bg-white text-emerald-700 shadow-sm transition">
-                            📋 Rekap Absensi
+                            class="py-2 rounded-lg text-[11px] font-bold bg-white text-emerald-700 shadow-sm transition">
+                            📋 Absensi
                         </button>
                         <button type="button" id="btnRecapTypeKegiatan" onclick="switchRecapType('kegiatan')"
-                            class="py-2 rounded-lg text-xs font-semibold text-slate-500 transition">
-                            🕌 Rekap Kegiatan
+                            class="py-2 rounded-lg text-[11px] font-semibold text-slate-500 transition">
+                            🕌 Kegiatan
+                        </button>
+                        <button type="button" id="btnRecapTypeTerlambat" onclick="switchRecapType('terlambat')"
+                            class="py-2 rounded-lg text-[11px] font-semibold text-slate-500 transition">
+                            ⏰ Terlambat
                         </button>
                     </div>
 
@@ -370,6 +505,11 @@
         <!-- NAVIGASI BAWAH -->
         <nav class="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
             <div class="max-w-5xl mx-auto flex justify-around items-center h-16 px-1">
+                <button type="button" onclick="switchTab('monitoring')" id="nav-monitoring"
+                    class="hidden flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">📊</span>
+                    <span>Pantau</span>
+                </button>
                 <button type="button" onclick="switchTab('absensi')" id="nav-absensi"
                     class="flex-1 flex flex-col items-center justify-center py-1 text-emerald-700 font-bold text-[10px] sm:text-xs">
                     <span class="text-lg leading-none mb-0.5">📋</span>
@@ -380,9 +520,14 @@
                     <span class="text-lg leading-none mb-0.5">🕌</span>
                     <span>Kegiatan</span>
                 </button>
+                <button type="button" onclick="switchTab('terlambat')" id="nav-terlambat"
+                    class="hidden flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
+                    <span class="text-lg leading-none mb-0.5">⏰</span>
+                    <span>Terlambat</span>
+                </button>
                 <button type="button" onclick="switchTab('rekap')" id="nav-rekap"
                     class="flex-1 flex flex-col items-center justify-center py-1 text-slate-500 font-medium text-[10px] sm:text-xs">
-                    <span class="text-lg leading-none mb-0.5">📊</span>
+                    <span class="text-lg leading-none mb-0.5">📑</span>
                     <span>Rekap</span>
                 </button>
                 <button type="button" onclick="switchTab('siswa')" id="nav-siswa"
