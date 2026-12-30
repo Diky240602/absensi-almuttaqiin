@@ -43,6 +43,14 @@ function getTodayISO() {
     return new Date(now - offset).toISOString().split('T')[0];
 }
 
+// ATURAN KUNCI EDIT: Admin bebas kapan pun; selain Admin HANYA hari ini saja
+function canEditDate(targetDateISO) {
+    if (!currentUser) return false;
+    if (currentUser.role === 'ADMIN') return true;
+    if (currentUser.role === 'KEPALA_MADRASAH') return false;
+    return targetDateISO === getTodayISO();
+}
+
 function showToast(msg, type = 'success') {
     const toast = document.getElementById('toast');
     if (!toast) return;
@@ -396,7 +404,8 @@ async function loadLatenessView() {
         timeEl.value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     }
 
-    const isReadOnly = currentUser?.role === 'KEPALA_MADRASAH';
+    const targetDate = dateEl.value;
+    const isReadOnly = !canEditDate(targetDate);
     if (inputCard) inputCard.classList.toggle('hidden', isReadOnly);
 
     if (classFilter && classFilter.options.length === 0) {
@@ -415,7 +424,6 @@ async function loadLatenessView() {
         }
         renderLateStudentOptions();
 
-        const targetDate = dateEl.value;
         const { data: lates, error } = await db.from('student_lateness')
             .select('*, students(full_name, nisn), classes(name)')
             .eq('period_id', activePeriod.id)
@@ -428,12 +436,16 @@ async function loadLatenessView() {
         const arr = lates || [];
         if (countEl) countEl.textContent = `${arr.length} siswa`;
 
+        const lockNotice = (isReadOnly && currentUser?.role !== 'KEPALA_MADRASAH')
+            ? `<div class="p-2.5 mb-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">🔒 Terkunci: Pengisian & penghapusan keterlambatan hanya dapat dilakukan di hari yang sama. Hubungi Admin untuk perubahan.</div>`
+            : '';
+
         if (arr.length === 0) {
-            listEl.innerHTML = '<div class="text-xs text-slate-400 text-center py-6">Belum ada catatan keterlambatan pada tanggal ini.</div>';
+            listEl.innerHTML = lockNotice + '<div class="text-xs text-slate-400 text-center py-6">Belum ada catatan keterlambatan pada tanggal ini.</div>';
             return;
         }
 
-        listEl.innerHTML = arr.map((l, idx) => `
+        listEl.innerHTML = lockNotice + arr.map((l, idx) => `
             <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-2">
                 <div class="min-w-0">
                     <div class="text-xs font-bold text-slate-800 truncate">${idx + 1}. ${l.students?.full_name || '-'} <span class="font-normal text-slate-500">(${l.classes?.name || '-'})</span></div>
@@ -473,10 +485,15 @@ function renderLateStudentOptions() {
 
 async function saveLatenessRecord(e) {
     e.preventDefault();
+    const date = document.getElementById('lateDateInput').value || getTodayISO();
+    if (!canEditDate(date)) {
+        showToast('Input/edit keterlambatan hanya diperbolehkan di hari yang sama! Hubungi Admin.', 'error');
+        return;
+    }
+
     const sel = document.getElementById('lateStudentSelect');
     const studentId = sel.value;
     const classId = sel.selectedOptions[0]?.dataset?.class;
-    const date = document.getElementById('lateDateInput').value || getTodayISO();
     const arrival_time = document.getElementById('lateTimeInput').value;
     const reason = document.getElementById('lateReasonSelect').value;
     const follow_up = document.getElementById('lateFollowUpSelect').value;
@@ -514,6 +531,11 @@ async function saveLatenessRecord(e) {
 }
 
 async function deleteLatenessRecord(id) {
+    const date = document.getElementById('lateDateInput').value || getTodayISO();
+    if (!canEditDate(date)) {
+        showToast('Hapus keterlambatan hanya diperbolehkan di hari yang sama! Hubungi Admin.', 'error');
+        return;
+    }
     if (!confirm('Hapus catatan keterlambatan ini?')) return;
     try {
         setLoading(true);
@@ -529,7 +551,7 @@ async function deleteLatenessRecord(id) {
 }
 
 // =================================================================
-// FITUR 1: ABSENSI HARIAN (DEFAULT HADIR)
+// FITUR 1: ABSENSI HARIAN (DEFAULT HADIR + KUNCI HARI INI)
 // =================================================================
 async function loadDailyAttendance() {
     if (!activePeriod) {
@@ -584,6 +606,7 @@ async function loadDailyAttendance() {
             }
         });
 
+        const editable = canEditDate(dailyDate);
         const holidayBanner = document.getElementById('holidayBanner');
         const btnHoliday = document.getElementById('btnToggleHoliday');
         const savedBadge = document.getElementById('alreadySavedBadge');
@@ -595,19 +618,27 @@ async function loadDailyAttendance() {
             document.getElementById('holidayDescText').textContent = dailyHoliday.description;
             btnHoliday.textContent = 'Batalkan Hari Libur';
             btnHoliday.className = 'text-xs px-3 py-2 rounded-lg bg-slate-700 text-white font-semibold';
+            btnHoliday.classList.toggle('hidden', !editable);
             studentListContainer.classList.add('opacity-40', 'pointer-events-none');
             btnSaveDaily.classList.add('hidden');
         } else {
             holidayBanner.classList.add('hidden');
             btnHoliday.textContent = 'Tandai Hari Libur / Tidak Ada KBM';
             btnHoliday.className = 'text-xs px-3 py-2 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 font-semibold';
-            studentListContainer.classList.remove('opacity-40', 'pointer-events-none');
-            btnSaveDaily.classList.remove('hidden');
+            btnHoliday.classList.toggle('hidden', !editable);
+            studentListContainer.classList.toggle('opacity-60', !editable);
+            studentListContainer.classList.toggle('pointer-events-none', !editable);
+            studentListContainer.classList.remove('opacity-40');
+            btnSaveDaily.classList.toggle('hidden', !editable);
         }
 
         if (alreadySavedInfo) {
             savedBadge.classList.remove('hidden');
-            savedBadge.innerHTML = `✅ <strong>Sudah Diabsen</strong> oleh ${alreadySavedInfo.by} (${formatTimeID(alreadySavedInfo.at)})`;
+            savedBadge.innerHTML = `✅ <strong>Sudah Diabsen</strong> oleh ${alreadySavedInfo.by} (${formatTimeID(alreadySavedInfo.at)})` +
+                (!editable ? ` <span class="text-rose-600 font-bold">• 🔒 Terkunci (bukan hari ini)</span>` : '');
+        } else if (!editable) {
+            savedBadge.classList.remove('hidden');
+            savedBadge.innerHTML = `🔒 <strong>Terkunci:</strong> Edit/input absensi hanya dapat dilakukan di hari yang sama. Hubungi Admin.`;
         } else {
             savedBadge.classList.add('hidden');
         }
@@ -662,6 +693,7 @@ function renderDailyStudentList() {
 }
 
 function setStudentStatus(studentId, status) {
+    if (!canEditDate(dailyDate)) return;
     if (!dailyAttendanceMap[studentId]) dailyAttendanceMap[studentId] = { status: 'H', note: '' };
     dailyAttendanceMap[studentId].status = status;
     if (status === 'H') dailyAttendanceMap[studentId].note = '';
@@ -669,6 +701,7 @@ function setStudentStatus(studentId, status) {
 }
 
 function setStudentNote(studentId, note) {
+    if (!canEditDate(dailyDate)) return;
     if (!dailyAttendanceMap[studentId]) dailyAttendanceMap[studentId] = { status: 'H', note: '' };
     dailyAttendanceMap[studentId].note = note;
 }
@@ -689,6 +722,10 @@ function updateDailyCounters() {
 }
 
 async function saveDailyAttendance() {
+    if (!canEditDate(dailyDate)) {
+        showToast('Edit/simpan absensi hanya diperbolehkan di hari yang sama! Hubungi Admin.', 'error');
+        return;
+    }
     if (!activePeriod || !dailyClassId || dailyStudents.length === 0) return;
 
     const payload = dailyStudents.map(s => ({
@@ -719,6 +756,10 @@ async function saveDailyAttendance() {
 }
 
 async function toggleHoliday() {
+    if (!canEditDate(dailyDate)) {
+        showToast('Perubahan hari libur hanya dapat dilakukan di hari yang sama! Hubungi Admin.', 'error');
+        return;
+    }
     if (!activePeriod) return;
     try {
         setLoading(true);
@@ -1358,7 +1399,7 @@ async function saveStudentForm(e) {
             : await db.from('students').insert(payload);
         if (error) throw error;
         showToast('Data siswa berhasil disimpan!');
-        lateAllStudentsCache = []; // reset cache keterlambatan
+        lateAllStudentsCache = [];
         closeStudentModal();
         loadStudentsTable();
     } catch (err) {
@@ -1708,6 +1749,7 @@ async function loadRoutineView() {
     const actEl = document.getElementById('routineActivitySelect');
     const listEl = document.getElementById('routineStudentList');
     const badgeEl = document.getElementById('routineSavedBadge');
+    const btnSave = document.getElementById('btnSaveRoutine');
 
     if (!dateEl || !classEl || !actEl || !listEl) return;
 
@@ -1740,6 +1782,11 @@ async function loadRoutineView() {
         routineDate = dateEl.value;
         routineClassId = classEl.value;
         const activityId = actEl.value;
+        const editable = canEditDate(routineDate);
+
+        if (btnSave) btnSave.classList.toggle('hidden', !editable);
+        listEl.classList.toggle('opacity-60', !editable);
+        listEl.classList.toggle('pointer-events-none', !editable);
 
         if (!activePeriod || !routineClassId || !activityId) {
             listEl.innerHTML = `<div class="bg-white p-4 rounded-xl border text-center text-xs text-slate-400">Pilih tanggal, kelas, dan kegiatan terlebih dahulu.</div>`;
@@ -1772,7 +1819,11 @@ async function loadRoutineView() {
 
         if (savedInfo) {
             badgeEl.classList.remove('hidden');
-            badgeEl.innerHTML = `✅ <strong>Sudah Diisi</strong> oleh ${savedInfo.by} (${formatTimeID(savedInfo.at)})`;
+            badgeEl.innerHTML = `✅ <strong>Sudah Diisi</strong> oleh ${savedInfo.by} (${formatTimeID(savedInfo.at)})` +
+                (!editable ? ` <span class="text-rose-600 font-bold">• 🔒 Terkunci (bukan hari ini)</span>` : '');
+        } else if (!editable) {
+            badgeEl.classList.remove('hidden');
+            badgeEl.innerHTML = `🔒 <strong>Terkunci:</strong> Edit/input kegiatan hanya dapat dilakukan di hari yang sama. Hubungi Admin.`;
         } else {
             badgeEl.classList.add('hidden');
         }
@@ -1812,6 +1863,7 @@ async function loadRoutineView() {
 }
 
 function setRoutineStatus(studentId, status) {
+    if (!canEditDate(routineDate)) return;
     routineState[studentId] = status;
     const group = document.getElementById(`rbtn-group-${studentId}`);
     if (group) {
@@ -1848,6 +1900,10 @@ function updateRoutineCounters() {
 }
 
 async function saveRoutineReport() {
+    if (!canEditDate(routineDate)) {
+        showToast('Edit/simpan rutinitas hanya diperbolehkan di hari yang sama! Hubungi Admin.', 'error');
+        return;
+    }
     const activityId = document.getElementById('routineActivitySelect')?.value;
     if (!activePeriod || !routineClassId || !activityId || routineStudentsCache.length === 0) {
         showToast('Pastikan tanggal, kelas, kegiatan, dan siswa tersedia!', 'warning');
@@ -1914,7 +1970,7 @@ function openUserModal(user = null) {
         if (classEl && user.class_id) classEl.value = user.class_id;
         pinEl.value = user.pin_plain || '';
         pinEl.required = true;
-        pinHint.textContent = 'Masukkan/perbarui PIN (4–6 digit) untuk menyimpan perubahan akun.';
+        pinHint.textContent = 'Masukkan/perbarui PIN / Password (minimal 4 karakter).';
     } else {
         title.textContent = 'Tambah Akun Petugas';
         idEl.value = '';
@@ -1922,7 +1978,7 @@ function openUserModal(user = null) {
         roleEl.value = 'GURU_PIKET';
         pinEl.value = '';
         pinEl.required = true;
-        pinHint.textContent = 'Wajib diisi 4–6 digit angka.';
+        pinHint.textContent = 'Wajib diisi minimal 4 karakter (boleh huruf/angka).';
     }
 
     toggleUserClassField();
@@ -1944,7 +2000,7 @@ async function saveUserForm(e) {
     const pin = document.getElementById('userFormPin').value.trim();
 
     if (!full_name || pin.length < 4) {
-        showToast('Nama wajib diisi & PIN minimal 4 digit angka!', 'warning');
+        showToast('Nama wajib diisi & PIN/Password minimal 4 karakter!', 'warning');
         return;
     }
 
