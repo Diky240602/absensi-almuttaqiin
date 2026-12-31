@@ -1041,7 +1041,7 @@ async function loadRecapAbsensi(mode, classId) {
                     else html += `<td class="border p-1 text-center text-slate-300">-</td>`;
                 }
                 const total = H + S + I + A;
-                const pct = total > 0 ? Math.round((H / total) * 100) : 100;
+                const pct = total > 0 ? Math.round((H / total) * 0) : 0;
                 html += `<td class="border p-1 text-center font-bold text-emerald-700">${H}</td>
                          <td class="border p-1 text-center font-bold text-amber-700">${S}</td>
                          <td class="border p-1 text-center font-bold text-sky-700">${I}</td>
