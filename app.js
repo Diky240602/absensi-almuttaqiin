@@ -26,6 +26,8 @@ let routineDate = getTodayISO();
 let routineClassId = null;
 let routineState = {}; // student_id -> 'H' | 'T' | 'I'
 let routineStudentsCache = [];
+let routineAttendanceMap = {}; // student_id -> 'H' | 'S' | 'I' | 'A' (sinkron dari Absensi)
+let routineHoliday = null;
 
 // State Keterlambatan Siswa (Guru Piket)
 let lateAllStudentsCache = [];
@@ -1695,7 +1697,7 @@ async function executePromotion() {
 }
 
 // =================================================================
-// MODUL SIRAH: RUTINITAS PER SISWA & KELOLA KEGIATAN (ADMIN)
+// MODUL SIRAH: RUTINITAS PER SISWA (SINKRON OTOMATIS DENGAN ABSENSI)
 // =================================================================
 async function loadAdminRoutines() {
     const container = document.getElementById('adminRoutineList');
@@ -1830,16 +1832,12 @@ async function loadRoutineView() {
         const activityId = actEl.value;
         const editable = canEditDate(routineDate);
 
-        if (btnSave) btnSave.classList.toggle('hidden', !editable);
-        listEl.classList.toggle('opacity-60', !editable);
-        listEl.classList.toggle('pointer-events-none', !editable);
-
         if (!activePeriod || !routineClassId || !activityId) {
             listEl.innerHTML = `<div class="bg-white p-4 rounded-xl border text-center text-xs text-slate-400">Pilih tanggal, kelas, dan kegiatan terlebih dahulu.</div>`;
             return;
         }
 
-        const [studentsRes, logsRes] = await Promise.all([
+        const [studentsRes, logsRes, attRes, holRes] = await Promise.all([
             db.from('students')
                 .select('id, nisn, full_name, gender')
                 .eq('class_id', routineClassId)
@@ -1850,11 +1848,29 @@ async function loadRoutineView() {
                 .eq('period_id', activePeriod.id)
                 .eq('class_id', routineClassId)
                 .eq('activity_id', activityId)
+                .eq('date', routineDate),
+            db.from('attendance_records')
+                .select('student_id, status')
+                .eq('period_id', activePeriod.id)
+                .eq('class_id', routineClassId)
+                .eq('date', routineDate),
+            db.from('holidays')
+                .select('*')
+                .eq('period_id', activePeriod.id)
                 .eq('date', routineDate)
+                .maybeSingle()
         ]);
 
         routineStudentsCache = studentsRes.data || [];
+        routineHoliday = holRes.data || null;
+        routineAttendanceMap = {};
         routineState = {};
+
+        const attRecords = attRes.data || [];
+        const hasAttendanceToday = attRecords.length > 0;
+        attRecords.forEach(a => {
+            routineAttendanceMap[a.student_id] = a.status;
+        });
 
         const logMap = {};
         let savedInfo = null;
@@ -1863,13 +1879,36 @@ async function loadRoutineView() {
             savedInfo = { by: l.recorded_by, at: l.updated_at };
         });
 
+        // JIKA HARI LIBUR -> otomatis kunci tab Kegiatan
+        if (routineHoliday) {
+            badgeEl.classList.remove('hidden');
+            badgeEl.innerHTML = `📅 <strong>Hari Libur:</strong> ${routineHoliday.description}. Laporan kegiatan dikunci otomatis mengikuti Absensi.`;
+            if (btnSave) btnSave.classList.add('hidden');
+            listEl.classList.add('opacity-40', 'pointer-events-none');
+            listEl.innerHTML = `<div class="bg-slate-100 p-6 rounded-xl border border-slate-300 text-center text-xs text-slate-600 font-medium">📅 Tidak ada kegiatan pada hari libur (${routineHoliday.description}).</div>`;
+            updateRoutineCounters();
+            return;
+        }
+
+        if (btnSave) btnSave.classList.toggle('hidden', !editable);
+        listEl.classList.toggle('opacity-60', !editable);
+        listEl.classList.toggle('pointer-events-none', !editable);
+        listEl.classList.remove('opacity-40');
+
+        const badgeParts = [];
         if (savedInfo) {
+            badgeParts.push(`✅ <strong>Sudah Diisi</strong> oleh ${savedInfo.by} (${formatTimeID(savedInfo.at)})`);
+        }
+        if (!hasAttendanceToday) {
+            badgeParts.push(`⚠️ <strong>Info:</strong> Absensi kelas ini belum diisi hari ini. Isi Absensi dulu agar status S/I/A otomatis tersinkron.`);
+        }
+        if (!editable) {
+            badgeParts.push(`🔒 <strong>Terkunci:</strong> Edit/input kegiatan hanya dapat dilakukan di hari yang sama. Hubungi Admin.`);
+        }
+
+        if (badgeParts.length > 0) {
             badgeEl.classList.remove('hidden');
-            badgeEl.innerHTML = `✅ <strong>Sudah Diisi</strong> oleh ${savedInfo.by} (${formatTimeID(savedInfo.at)})` +
-                (!editable ? ` <span class="text-rose-600 font-bold">• 🔒 Terkunci (bukan hari ini)</span>` : '');
-        } else if (!editable) {
-            badgeEl.classList.remove('hidden');
-            badgeEl.innerHTML = `🔒 <strong>Terkunci:</strong> Edit/input kegiatan hanya dapat dilakukan di hari yang sama. Hubungi Admin.`;
+            badgeEl.innerHTML = badgeParts.join(' • ');
         } else {
             badgeEl.classList.add('hidden');
         }
@@ -1880,7 +1919,31 @@ async function loadRoutineView() {
             return;
         }
 
+        const absLabelMap = {
+            S: { text: 'Sakit (Absensi)', cls: 'bg-amber-100 text-amber-800 border-amber-300', routine: 'I' },
+            I: { text: 'Izin (Absensi)', cls: 'bg-sky-100 text-sky-800 border-sky-300', routine: 'I' },
+            A: { text: 'Alpa (Absensi)', cls: 'bg-rose-100 text-rose-800 border-rose-300', routine: 'T' }
+        };
+
         listEl.innerHTML = routineStudentsCache.map((s, idx) => {
+            const absSt = routineAttendanceMap[s.id]; // 'H', 'S', 'I', 'A', atau undefined
+            const lockedByAbs = absSt && absSt !== 'H';
+
+            if (lockedByAbs) {
+                const info = absLabelMap[absSt];
+                routineState[s.id] = info.routine;
+                return `
+                <div class="bg-slate-50 rounded-xl border border-slate-200 px-3 py-2.5 flex items-center justify-between gap-2 opacity-80">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold text-slate-600 truncate">${idx + 1}. ${s.full_name}</div>
+                        <div class="text-[10px] text-slate-400">${s.gender || '-'} • ${s.nisn || '-'}</div>
+                    </div>
+                    <span class="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold border ${info.cls}">
+                        🔒 ${info.text}
+                    </span>
+                </div>`;
+            }
+
             const st = logMap[s.id] || 'H';
             routineState[s.id] = st;
             return `
@@ -1909,7 +1972,10 @@ async function loadRoutineView() {
 }
 
 function setRoutineStatus(studentId, status) {
-    if (!canEditDate(routineDate)) return;
+    if (!canEditDate(routineDate) || routineHoliday) return;
+    const absSt = routineAttendanceMap[studentId];
+    if (absSt && absSt !== 'H') return; // Terkunci otomatis mengikuti absensi
+
     routineState[studentId] = status;
     const group = document.getElementById(`rbtn-group-${studentId}`);
     if (group) {
@@ -1946,6 +2012,10 @@ function updateRoutineCounters() {
 }
 
 async function saveRoutineReport() {
+    if (routineHoliday) {
+        showToast('Tidak dapat menyimpan kegiatan pada Hari Libur!', 'error');
+        return;
+    }
     if (!canEditDate(routineDate)) {
         showToast('Edit/simpan rutinitas hanya diperbolehkan di hari yang sama! Hubungi Admin.', 'error');
         return;
@@ -1956,16 +2026,23 @@ async function saveRoutineReport() {
         return;
     }
 
-    const payload = routineStudentsCache.map(s => ({
-        period_id: activePeriod.id,
-        class_id: routineClassId,
-        activity_id: activityId,
-        student_id: s.id,
-        date: routineDate,
-        status: routineState[s.id] || 'H',
-        recorded_by: currentUser.full_name,
-        updated_at: new Date().toISOString()
-    }));
+    const payload = routineStudentsCache.map(s => {
+        const absSt = routineAttendanceMap[s.id];
+        let finalStatus = routineState[s.id] || 'H';
+        if (absSt === 'S' || absSt === 'I') finalStatus = 'I';
+        else if (absSt === 'A') finalStatus = 'T';
+
+        return {
+            period_id: activePeriod.id,
+            class_id: routineClassId,
+            activity_id: activityId,
+            student_id: s.id,
+            date: routineDate,
+            status: finalStatus,
+            recorded_by: currentUser.full_name,
+            updated_at: new Date().toISOString()
+        };
+    });
 
     try {
         setLoading(true);
@@ -1973,7 +2050,7 @@ async function saveRoutineReport() {
             .from('student_routine_logs')
             .upsert(payload, { onConflict: 'period_id,activity_id,student_id,date' });
         if (error) throw error;
-        showToast('Rutinitas siswa hari ini berhasil disimpan!');
+        showToast('Rutinitas siswa hari ini berhasil disimpan & disinkronkan dengan Absensi!');
         await loadRoutineView();
     } catch (err) {
         showToast('Gagal menyimpan rutinitas: ' + err.message, 'error');
