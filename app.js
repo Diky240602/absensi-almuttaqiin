@@ -363,7 +363,7 @@ async function loadMonitoringDashboard() {
                             Absensi: ${absDone ? `✅ Sudah (${cH}H/${cS}S/${cI}I/${cA}A)` : '⏳ Belum Diabsen'}
                         </span>
                         <span class="${rouDone ? 'text-teal-700 font-semibold' : 'text-slate-400'}">
-                            • Kegiatan: ${rouDone ? '✅ Sudah Lapor' : 'Belum'}
+                            - Kegiatan: ${rouDone ? '✅ Sudah Lapor' : 'Belum'}
                         </span>
                     </div>
                 </div>
@@ -412,10 +412,10 @@ async function loadMonitoringDashboard() {
 📅 Hari/Tanggal: ${tglIndo}
 
 *📊 Ringkasan Kehadiran:*
-• Hadir (H): ${tH}
-• Sakit/Izin (S/I): ${tSI}
-• Alpa (A): ${tA}
-• Terlambat: ${lates.length}
+- Hadir (H): ${tH}
+- Sakit/Izin (S/I): ${tSI}
+- Alpa (A): ${tA}
+- Terlambat: ${lates.length}
 
 *📋 Status Per Kelas:*
 ${classLines}
@@ -652,6 +652,7 @@ async function loadDailyAttendance() {
         });
 
         const editable = canEditDate(dailyDate);
+        const isAdmin = currentUser?.role === 'ADMIN';
         const holidayBanner = document.getElementById('holidayBanner');
         const btnHoliday = document.getElementById('btnToggleHoliday');
         const savedBadge = document.getElementById('alreadySavedBadge');
@@ -663,14 +664,14 @@ async function loadDailyAttendance() {
             document.getElementById('holidayDescText').textContent = dailyHoliday.description;
             btnHoliday.textContent = 'Batalkan Hari Libur';
             btnHoliday.className = 'text-xs px-3 py-2 rounded-lg bg-slate-700 text-white font-semibold';
-            btnHoliday.classList.toggle('hidden', !editable);
+            btnHoliday.classList.toggle('hidden', !isAdmin);
             studentListContainer.classList.add('opacity-40', 'pointer-events-none');
             btnSaveDaily.classList.add('hidden');
         } else {
             holidayBanner.classList.add('hidden');
             btnHoliday.textContent = 'Tandai Hari Libur / Tidak Ada KBM';
             btnHoliday.className = 'text-xs px-3 py-2 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 font-semibold';
-            btnHoliday.classList.toggle('hidden', !editable);
+            btnHoliday.classList.toggle('hidden', !isAdmin);
             studentListContainer.classList.toggle('opacity-60', !editable);
             studentListContainer.classList.toggle('pointer-events-none', !editable);
             studentListContainer.classList.remove('opacity-40');
@@ -801,8 +802,8 @@ async function saveDailyAttendance() {
 }
 
 async function toggleHoliday() {
-    if (!canEditDate(dailyDate)) {
-        showToast('Perubahan hari libur hanya dapat dilakukan di hari yang sama! Hubungi Admin.', 'error');
+    if (!currentUser || currentUser.role !== 'ADMIN') {
+        showToast('Hanya Admin yang dapat menandai atau membatalkan hari libur!', 'error');
         return;
     }
     if (!activePeriod) return;
