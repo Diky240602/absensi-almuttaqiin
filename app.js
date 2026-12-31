@@ -34,6 +34,9 @@ let lateAllStudentsCache = [];
 let currentRecapType = 'absensi'; // 'absensi' | 'kegiatan' | 'terlambat'
 let currentRecapMatrixData = null;
 
+// State Laporan WhatsApp (Untuk Komunitas WA, Grup Guru & Kepala Madrasah)
+let latestMonitoringReportText = '';
+
 // =================================================================
 // UTILITAS DASAR
 // =================================================================
@@ -381,6 +384,48 @@ async function loadMonitoringDashboard() {
                 </div>
             `).join('');
         }
+
+        // Susun teks laporan WhatsApp otomatis (untuk Komunitas WA, Grup Guru & Kepsek)
+        const tglIndo = new Date(targetDate + 'T00:00:00').toLocaleDateString('id-ID', {
+            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+        });
+
+        const classLines = allClasses.map(c => {
+            const cAtt = atts.filter(a => a.class_id === c.id);
+            const cRou = rous.filter(r => r.class_id === c.id);
+            const cH = cAtt.filter(a => a.status === 'H').length;
+            const cS = cAtt.filter(a => a.status === 'S').length;
+            const cI = cAtt.filter(a => a.status === 'I').length;
+            const cA = cAtt.filter(a => a.status === 'A').length;
+            const statusAbs = cAtt.length > 0 ? `✅ (${cH}H/${cS}S/${cI}I/${cA}A)` : '⏳ Belum diabsen';
+            const statusKeg = cRou.length > 0 ? '✅ Sudah' : '⏳ Belum';
+            return `• *${c.name}*: Absen ${statusAbs} | Kegiatan: ${statusKeg}`;
+        }).join('\n');
+
+        const lateLines = lates.length === 0
+            ? 'Tidak ada siswa terlambat.'
+            : lates.map((l, i) => `${i + 1}. ${l.students?.full_name || '-'} (${l.classes?.name || '-'}) - ${l.arrival_time || '-'} | ${l.reason}`).join('\n');
+
+        latestMonitoringReportText =
+`Assalamu'alaikum Wr. Wb.
+*LAPORAN HARIAN SIRAH — MTSS AL-MUTTAQIIN*
+📅 Hari/Tanggal: ${tglIndo}
+
+*📊 Ringkasan Kehadiran:*
+• Hadir (H): ${tH}
+• Sakit/Izin (S/I): ${tSI}
+• Alpa (A): ${tA}
+• Terlambat: ${lates.length}
+
+*📋 Status Per Kelas:*
+${classLines}
+
+*⏰ Siswa Terlambat:*
+${lateLines}
+
+Demikian laporan harian disampaikan. Terima kasih.
+Wassalamu'alaikum Wr. Wb.`;
+
     } catch (err) {
         showToast('Gagal memuat dashboard monitoring: ' + err.message, 'error');
     } finally {
@@ -2095,4 +2140,30 @@ function downloadUsersToExcel() {
     XLSX.utils.book_append_sheet(wb, ws, 'Daftar_Akun');
     XLSX.writeFile(wb, `Daftar_Akun_SIRAH_${getTodayISO()}.xlsx`);
     showToast('Daftar akun berhasil diunduh ke Excel!');
+}
+
+// =================================================================
+// BAGIKAN / SALIN LAPORAN HARIAN (UNTUK KOMUNITAS WA, GRUP & KEPSEK)
+// =================================================================
+function shareDailyReportToWA() {
+    if (!latestMonitoringReportText) {
+        showToast('Data laporan hari ini belum dimuat!', 'warning');
+        return;
+    }
+    const encodedText = encodeURIComponent(latestMonitoringReportText);
+    // Membuka WhatsApp agar Admin bebas memilih Komunitas WA, Grup Guru, atau Kepala Madrasah
+    window.open(`https://wa.me/?text=${encodedText}`, '_blank');
+}
+
+async function copyMonitoringReport() {
+    if (!latestMonitoringReportText) {
+        showToast('Data laporan hari ini belum dimuat!', 'warning');
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(latestMonitoringReportText);
+        showToast('Teks laporan berhasil disalin! Tinggal paste di Komunitas/Grup WA.');
+    } catch (err) {
+        showToast('Gagal menyalin otomatis, gunakan tombol Bagikan ke WA.', 'warning');
+    }
 }
