@@ -496,12 +496,18 @@
 
                 <!-- Kelola Akun Petugas -->
                 <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-                    <div class="flex items-center justify-between">
+                    <div class="flex items-center justify-between gap-2">
                         <h2 class="font-bold text-sm text-slate-800">Kelola Akun Petugas</h2>
-                        <button type="button" onclick="openUserModal()"
-                            class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold">
-                            + Akun
-                        </button>
+                        <div class="flex gap-1.5">
+                            <button type="button" onclick="downloadUsersToExcel()"
+                                class="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition">
+                                📥 Download
+                            </button>
+                            <button type="button" onclick="openUserModal()"
+                                class="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition">
+                                + Akun
+                            </button>
+                        </div>
                     </div>
                     <div id="adminUsersList" class="space-y-2"></div>
                 </div>
