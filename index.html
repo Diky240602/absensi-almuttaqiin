@@ -114,8 +114,18 @@
                         <h2 class="font-bold text-emerald-900 text-base">📊 Dashboard Monitoring Harian</h2>
                         <p class="text-[11px] text-slate-500">Pantauan real-time MTsS Al-Muttaqiin (Read-Only)</p>
                     </div>
-                    <input type="date" id="monDateInput" onchange="loadMonitoringDashboard()"
-                        class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input type="date" id="monDateInput" onchange="loadMonitoringDashboard()"
+                            class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-slate-50">
+                        <button type="button" onclick="copyMonitoringReport()"
+                            class="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition whitespace-nowrap">
+                            📋 Salin Teks
+                        </button>
+                        <button type="button" onclick="shareDailyReportToWA()"
+                            class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition whitespace-nowrap">
+                            📲 Bagikan ke WA
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Ringkasan Angka Cepat -->
