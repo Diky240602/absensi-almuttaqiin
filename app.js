@@ -2054,3 +2054,45 @@ function toggleListPin(userId, btnEl) {
         btnEl.textContent = '🙈';
     }
 }
+
+// =================================================================
+// DOWNLOAD DAFTAR AKUN PETUGAS KE EXCEL (.xlsx)
+// =================================================================
+function downloadUsersToExcel() {
+    if (!allUsersList || allUsersList.length === 0) {
+        showToast('Daftar akun belum dimuat atau masih kosong!', 'warning');
+        return;
+    }
+
+    const schoolLabel = typeof SCHOOL_NAME !== 'undefined' ? SCHOOL_NAME : 'MTsS Al-Muttaqiin';
+    const rows = [
+        [`DAFTAR AKUN & PIN PETUGAS SIRAH - ${schoolLabel}`],
+        ['No', 'Nama / Jabatan', 'Role (Hak Akses)', 'Kelas', 'PIN / Password', 'Status']
+    ];
+
+    allUsersList.forEach((u, idx) => {
+        rows.push([
+            idx + 1,
+            u.full_name || '-',
+            (u.role || '-').replace(/_/g, ' '),
+            u.classes?.name || 'Semua Kelas',
+            u.pin_plain || 'Belum tercatat',
+            u.is_active ? 'AKTIF' : 'NONAKTIF'
+        ]);
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [
+        { wch: 5 },
+        { wch: 28 },
+        { wch: 20 },
+        { wch: 15 },
+        { wch: 18 },
+        { wch: 12 }
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Daftar_Akun');
+    XLSX.writeFile(wb, `Daftar_Akun_SIRAH_${getTodayISO()}.xlsx`);
+    showToast('Daftar akun berhasil diunduh ke Excel!');
+}
